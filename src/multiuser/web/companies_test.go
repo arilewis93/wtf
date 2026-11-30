@@ -165,3 +165,223 @@ func TestCompanyAdminCannotAssignOrRemove(t *testing.T) {
 	u2, _ := e.st.UserByID(ctx, otherID)
 	require.NotNil(t, u2.CompanyID)
 }
+
+// ----------------------------------------------- a company admin's own pages
+
+// companyAdminFixture signs in a company admin of coA, a plain (non-admin)
+// member of coA, a company admin of a SEPARATE company coB, and a personal
+// account with no company at all - the four callers/targets every test
+// below needs to tell apart.
+type companyAdminFixture struct {
+	e                    *env
+	coA, coB             store.Company
+	adminCk              *http.Cookie
+	adminID              string
+	memberCk             *http.Cookie
+	memberID             string
+	otherCompanyAdminCk  *http.Cookie
+	otherCompanyAdminID  string
+	otherCompanyMemberID string
+	personalID           string
+	tok                  string
+}
+
+func newCompanyAdminFixture(t *testing.T) *companyAdminFixture {
+	t.Helper()
+	e := withDevices(t, &devStub{})
+	ctx := context.Background()
+
+	coA, err := e.st.CreateCompany(ctx, "Acme")
+	require.NoError(t, err)
+	coB, err := e.st.CreateCompany(ctx, "Globex")
+	require.NoError(t, err)
+
+	adminCk, adminID := signedIn(t, e, "+27825550201")
+	_, err = e.st.SetUserCompany(ctx, adminID, &coA.ID)
+	require.NoError(t, err)
+	_, err = e.st.SetCompanyAdmin(ctx, adminID, true)
+	require.NoError(t, err)
+
+	memberCk, memberID := signedIn(t, e, "+27825550202")
+	_, err = e.st.SetUserCompany(ctx, memberID, &coA.ID)
+	require.NoError(t, err)
+
+	otherAdminCk, otherAdminID := signedIn(t, e, "+27825550203")
+	_, err = e.st.SetUserCompany(ctx, otherAdminID, &coB.ID)
+	require.NoError(t, err)
+	_, err = e.st.SetCompanyAdmin(ctx, otherAdminID, true)
+	require.NoError(t, err)
+
+	_, otherMemberID := signedIn(t, e, "+27825550204")
+	_, err = e.st.SetUserCompany(ctx, otherMemberID, &coB.ID)
+	require.NoError(t, err)
+
+	_, personalID := signedIn(t, e, "+27825550205") // no company at all
+
+	return &companyAdminFixture{
+		e: e, coA: *coA, coB: *coB,
+		adminCk: adminCk, adminID: adminID,
+		memberCk: memberCk, memberID: memberID,
+		otherCompanyAdminCk: otherAdminCk, otherCompanyAdminID: otherAdminID,
+		otherCompanyMemberID: otherMemberID,
+		personalID:           personalID,
+		tok:                  csrfFor(t, e, adminCk),
+	}
+}
+
+func TestCompanyAdminUsersPageListsOnlyOwnCompany(t *testing.T) {
+	f := newCompanyAdminFixture(t)
+	req := httptest.NewRequest(http.MethodGet, "/company/users", nil)
+	req.AddCookie(f.adminCk)
+	resp, body := f.e.do(t, req)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Contains(t, body, "555 0201") // the caller themself
+	require.Contains(t, body, "555 0202") // a fellow member of coA
+	require.NotContains(t, body, "555 0203", "a different company's admin must never appear")
+	require.NotContains(t, body, "555 0204", "a different company's member must never appear")
+	require.NotContains(t, body, "555 0205", "a personal account must never appear")
+}
+
+func TestCompanyAdminUsersPageIsCompanyAdminOnly(t *testing.T) {
+	f := newCompanyAdminFixture(t)
+
+	// A plain member of the same company: refused.
+	req := httptest.NewRequest(http.MethodGet, "/company/users", nil)
+	req.AddCookie(f.memberCk)
+	resp, _ := f.e.do(t, req)
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+
+	// A personal account with no company at all: refused.
+	ck, _ := signedIn(t, f.e, "+27825550299")
+	req = httptest.NewRequest(http.MethodGet, "/company/users", nil)
+	req.AddCookie(ck)
+	resp, _ = f.e.do(t, req)
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+}
+
+func TestCompanyAdminCreatesUserInOwnCompanyOnly(t *testing.T) {
+	f := newCompanyAdminFixture(t)
+	ctx := context.Background()
+
+	// Even a crafted, posted company_id must be ignored: the route reads
+	// only the caller's OWN CompanyID from their session, never the form.
+	resp, body := postForm(t, f.e, f.adminCk, "/company/users",
+		url.Values{"csrf": {f.tok}, "phone": {"+27825550210"}, "company_id": {f.coB.ID}})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Contains(t, body, "/signin/verify?t=")
+
+	u, err := f.e.st.UserByPhone(ctx, "+27825550210")
+	require.NoError(t, err)
+	require.NotNil(t, u.CompanyID)
+	require.Equal(t, f.coA.ID, *u.CompanyID, "must land in the caller's own company, never the posted one")
+	require.False(t, u.CompanyAdmin)
+}
+
+func TestPlainMemberCannotCreateCompanyUser(t *testing.T) {
+	f := newCompanyAdminFixture(t)
+	tok := csrfFor(t, f.e, f.memberCk)
+	resp, _ := postForm(t, f.e, f.memberCk, "/company/users", url.Values{"csrf": {tok}, "phone": {"+27825550211"}})
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+	_, err := f.e.st.UserByPhone(context.Background(), "+27825550211")
+	require.ErrorIs(t, err, store.ErrNotFound)
+}
+
+func TestCompanyAdminDeactivatesAndReactivatesOwnCompanyUser(t *testing.T) {
+	f := newCompanyAdminFixture(t)
+	ctx := context.Background()
+
+	resp, _ := postForm(t, f.e, f.adminCk, "/company/users/"+f.memberID+"/status",
+		url.Values{"csrf": {f.tok}, "status": {"disabled"}})
+	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
+	u, err := f.e.st.UserByID(ctx, f.memberID)
+	require.NoError(t, err)
+	require.Equal(t, store.StatusDisabled, u.Status)
+
+	resp, _ = postForm(t, f.e, f.adminCk, "/company/users/"+f.memberID+"/status",
+		url.Values{"csrf": {f.tok}, "status": {"active"}})
+	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
+	u, err = f.e.st.UserByID(ctx, f.memberID)
+	require.NoError(t, err)
+	require.Equal(t, store.StatusActive, u.Status)
+}
+
+// TestCompanyAdminCannotDeactivateAnotherCompanysUser is the Review Focus's
+// "crafted another company's id" case for the status route, exercised
+// through the actual HTTP route (not just a UI that hides the button).
+func TestCompanyAdminCannotDeactivateAnotherCompanysUser(t *testing.T) {
+	f := newCompanyAdminFixture(t)
+	resp, _ := postForm(t, f.e, f.adminCk, "/company/users/"+f.otherCompanyMemberID+"/status",
+		url.Values{"csrf": {f.tok}, "status": {"disabled"}})
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+	u, err := f.e.st.UserByID(context.Background(), f.otherCompanyMemberID)
+	require.NoError(t, err)
+	require.Equal(t, store.StatusActive, u.Status, "a different company's user must be completely unaffected")
+}
+
+func TestCompanyAdminPromotesAnotherOwnCompanyUser(t *testing.T) {
+	f := newCompanyAdminFixture(t)
+	resp, _ := postForm(t, f.e, f.adminCk, "/company/users/"+f.memberID+"/admin",
+		url.Values{"csrf": {f.tok}, "admin": {"true"}})
+	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
+	u, err := f.e.st.UserByID(context.Background(), f.memberID)
+	require.NoError(t, err)
+	require.True(t, u.CompanyAdmin)
+}
+
+// TestCompanyAdminCannotPromoteAnotherCompanysUser is the Review Focus's
+// "never pull an outside user in by promoting them" case.
+func TestCompanyAdminCannotPromoteAnotherCompanysUser(t *testing.T) {
+	f := newCompanyAdminFixture(t)
+	resp, _ := postForm(t, f.e, f.adminCk, "/company/users/"+f.otherCompanyMemberID+"/admin",
+		url.Values{"csrf": {f.tok}, "admin": {"true"}})
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+	u, err := f.e.st.UserByID(context.Background(), f.otherCompanyMemberID)
+	require.NoError(t, err)
+	require.False(t, u.CompanyAdmin, "promoting across companies must never pull an outside user in")
+	require.NotNil(t, u.CompanyID)
+	require.Equal(t, f.coB.ID, *u.CompanyID, "their own company membership must be completely unaffected")
+}
+
+func TestPlainMemberCannotPromoteOrChangeStatus(t *testing.T) {
+	f := newCompanyAdminFixture(t)
+	tok := csrfFor(t, f.e, f.memberCk)
+
+	resp, _ := postForm(t, f.e, f.memberCk, "/company/users/"+f.adminID+"/admin",
+		url.Values{"csrf": {tok}, "admin": {"false"}})
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+	u, err := f.e.st.UserByID(context.Background(), f.adminID)
+	require.NoError(t, err)
+	require.True(t, u.CompanyAdmin, "a plain member must never be able to demote the real admin")
+
+	resp, _ = postForm(t, f.e, f.memberCk, "/company/users/"+f.adminID+"/status",
+		url.Values{"csrf": {tok}, "status": {"disabled"}})
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+}
+
+// TestCompanyAdminActionsRefuseDirectlyAgainstACraftedCrossCompanyTarget
+// calls the Deps layer directly (not through HTTP) with a *store.User
+// crafted to belong to a different company, per Review Focus: "write a
+// test that tries this directly against the store layer, not only through
+// a route a UI happens not to expose a button for."
+func TestCompanyAdminActionsRefuseDirectlyAgainstACraftedCrossCompanyTarget(t *testing.T) {
+	f := newCompanyAdminFixture(t)
+	ctx := context.Background()
+
+	caller, err := f.e.st.UserByID(ctx, f.adminID)
+	require.NoError(t, err)
+
+	craftedOtherCompanyID := "co_does_not_exist_but_not_mine"
+	craftedTarget := &store.User{ID: f.otherCompanyMemberID, Status: store.StatusActive, CompanyID: &craftedOtherCompanyID}
+
+	err = f.e.d.CompanySetStatus(ctx, caller, craftedTarget, store.StatusDisabled, false, "")
+	require.ErrorIs(t, err, ErrNotCompanyAdmin)
+
+	err = f.e.d.CompanySetCompanyAdmin(ctx, caller, craftedTarget, true, "")
+	require.ErrorIs(t, err, ErrNotCompanyAdmin)
+
+	// A personal account (CompanyID == nil) crafted as the target: refused
+	// the same way.
+	personalTarget := &store.User{ID: f.personalID, Status: store.StatusActive}
+	err = f.e.d.CompanySetStatus(ctx, caller, personalTarget, store.StatusDisabled, false, "")
+	require.ErrorIs(t, err, ErrNotCompanyAdmin)
+}

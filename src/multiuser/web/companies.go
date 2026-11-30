@@ -120,6 +120,13 @@ func (d Deps) AdminCreateCompany(ctx context.Context, caller *store.User, name, 
 	if err != nil {
 		return nil, "", "", refuse("Enter a full number with its country code, like +27 82 555 0100.")
 	}
+	// A superadmin's identity stays cleanly outside the company structure
+	// entirely, never a member of one - checked here, before the company is
+	// even created, so a refusal never leaves an orphan company with no
+	// admin behind it.
+	if d.Auth.IsSuperadminPhone(phone) {
+		return nil, "", "", refuse("That number belongs to an admin.")
+	}
 	co, err = d.Store.CreateCompany(ctx, name)
 	if err != nil {
 		return nil, "", "", err
@@ -177,6 +184,11 @@ func (d Deps) AdminAssignToCompany(ctx context.Context, caller *store.User, comp
 	target, err := resolveUserByIDOrPhone(ctx, d, typed)
 	if err != nil {
 		return nil, err
+	}
+	// Same reasoning as AdminCreateCompany: a superadmin's identity never
+	// becomes a member of any company, even by Superadmin's own hand.
+	if d.Auth.IsSuperadminPhone(target.Phone) {
+		return nil, refuse("That number belongs to an admin.")
 	}
 	if target.CompanyID != nil {
 		return nil, refuse("This account already belongs to a company. Remove them from it first.")
@@ -375,6 +387,16 @@ func (d Deps) CompanyAddUser(ctx context.Context, caller *store.User, typed, ip 
 	if err != nil {
 		return "", "", "", refuse("Enter a full number with its country code, like +27 82 555 0100.")
 	}
+	// Superadmin status is a pure phone match against the server's own
+	// allowlist (auth.Manager.IsSuperadmin), completely independent of any
+	// User row - so an allowlisted-but-unclaimed phone has no account yet
+	// and nothing stops a company admin creating one for it otherwise.
+	// Minting that account's one-time sign-in link (below) would hand a
+	// company admin a way to sign in AS that phone and become a superadmin
+	// outright. Refused before anything is created or any link minted.
+	if d.Auth.IsSuperadminPhone(phone) {
+		return "", "", "", refuse("That number belongs to an admin.")
+	}
 	if _, err := d.Store.UserByPhone(ctx, phone); err == nil {
 		return "", "", "", refuse("That number already has an account.")
 	} else if !errors.Is(err, store.ErrNotFound) {
@@ -401,15 +423,47 @@ func (d Deps) CompanyAddUser(ctx context.Context, caller *store.User, typed, ip 
 // to that SAME company (never a different company, never a personal
 // account with CompanyID == nil). Mirrors AdminSetStatus's own shape
 // (actions.go), scoped.
+//
+// Two further refusals, both defense in depth beyond CheckCompanyAdmin's
+// own company-equality check:
+//
+//   - target's phone is never allowed to be superadmin-allowlisted, whatever
+//     CompanyID the row happens to carry. Superadmin status is a pure phone
+//     match (auth.Manager.IsSuperadmin), independent of the row's own data,
+//     so a row that somehow ended up with company membership pointing at a
+//     superadmin's own phone (through some other path) must still be
+//     protected here, not only at the paths that assign company membership.
+//   - re-ENABLING is refused when the account's last logged status action
+//     was "user_disabled" - a Superadmin's own disable, from /admin/users,
+//     never a company admin's own "company_user_disabled". A company admin
+//     may only reverse a disable from their OWN tier; silently overriding a
+//     higher tier's decision, with nothing recording the conflict, is
+//     exactly the gap this check exists to close. (Store.LastStatusAction
+//     is a dedicated query rather than reusing ListAudit, whose own
+//     "user_id = ? OR actor_id = ?" WHERE would also match rows where
+//     target was merely the ACTOR of some unrelated action - the wrong
+//     question for "who most recently changed THIS account's own status".)
 func (d Deps) CompanySetStatus(ctx context.Context, caller, target *store.User, status string, unlink bool, ip string) error {
 	if err := d.CheckCompanyAdmin(caller, target); err != nil {
 		return err
+	}
+	if d.Auth.IsSuperadminPhone(target.Phone) {
+		return refuse("That number belongs to an admin.")
 	}
 	if status != store.StatusActive && status != store.StatusDisabled {
 		return refuse("That's not a status we know.")
 	}
 	if status == store.StatusDisabled && target.ID == caller.ID {
 		return refuse("You can't disable your own account.")
+	}
+	if status == store.StatusActive {
+		lastAction, found, err := d.Store.LastStatusAction(ctx, target.ID)
+		if err != nil {
+			return err
+		}
+		if found && lastAction == "user_disabled" {
+			return refuse("Superadmin disabled this account. Ask them to re-enable it.")
+		}
 	}
 	if err := d.Store.SetUserStatus(ctx, target.ID, status); err != nil {
 		if errors.Is(err, store.ErrDeleting) {
@@ -442,6 +496,12 @@ func (d Deps) CompanySetStatus(ctx context.Context, caller, target *store.User, 
 func (d Deps) CompanySetCompanyAdmin(ctx context.Context, caller, target *store.User, admin bool, ip string) error {
 	if err := d.CheckCompanyAdmin(caller, target); err != nil {
 		return err
+	}
+	// Defense in depth beyond CheckCompanyAdmin's company-equality check -
+	// see CompanySetStatus's own doc comment for why this is checked here
+	// too, regardless of what CompanyID the row happens to carry.
+	if d.Auth.IsSuperadminPhone(target.Phone) {
+		return refuse("That number belongs to an admin.")
 	}
 	if !admin && target.ID == caller.ID {
 		return refuse("You can't remove your own company admin rights here.")

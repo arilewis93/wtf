@@ -385,3 +385,127 @@ func TestCompanyAdminActionsRefuseDirectlyAgainstACraftedCrossCompanyTarget(t *t
 	err = f.e.d.CompanySetStatus(ctx, caller, personalTarget, store.StatusDisabled, false, "")
 	require.ErrorIs(t, err, ErrNotCompanyAdmin)
 }
+
+// ------------------------------------------- superadmin identity protection
+//
+// Superadmin status is a pure phone match against the server's own
+// allowlist (auth.Manager.IsSuperadmin/IsSuperadminPhone), independent of
+// any User row. newEnv/withDevices bake "+27825550100" into that allowlist
+// for every test in this package, so it stands in here for "a real
+// superadmin's phone number" throughout.
+
+func TestCompanyAdminCannotCreateAccountForSuperadminPhone(t *testing.T) {
+	f := newCompanyAdminFixture(t)
+	resp, body := postForm(t, f.e, f.adminCk, "/company/users", url.Values{"csrf": {f.tok}, "phone": {"+27825550100"}})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Contains(t, body, "belongs to an admin")
+	require.NotContains(t, body, "/signin/verify?t=", "no sign-in link must ever be minted for an allowlisted phone")
+	_, err := f.e.st.UserByPhone(context.Background(), "+27825550100")
+	require.ErrorIs(t, err, store.ErrNotFound, "no account must be created for an allowlisted phone at all")
+}
+
+// TestCompanyAdminCannotActOnASuperadminPhoneTarget is the Review Focus's
+// "even if CompanyID is somehow set on that row" case: CompanyAddUser now
+// refuses to create such a row, and AdminAssignToCompany/AdminCreateCompany
+// now refuse to put one into a company - so this reaches that state the
+// way Review Focus asks for a crafted-target test to: directly through the
+// store, standing in for some other, not-yet-imagined path that lands a
+// superadmin's phone in a company row.
+func TestCompanyAdminCannotActOnASuperadminPhoneTarget(t *testing.T) {
+	f := newCompanyAdminFixture(t)
+	ctx := context.Background()
+
+	superUser, err := f.e.st.CreateUser(ctx, "+27825550100")
+	require.NoError(t, err)
+	_, err = f.e.st.SetUserCompany(ctx, superUser.ID, &f.coA.ID)
+	require.NoError(t, err)
+
+	resp, body := postForm(t, f.e, f.adminCk, "/company/users/"+superUser.ID+"/status", url.Values{"csrf": {f.tok}, "status": {"disabled"}})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	require.Contains(t, body, "belongs to an admin")
+	u, err := f.e.st.UserByID(ctx, superUser.ID)
+	require.NoError(t, err)
+	require.Equal(t, store.StatusActive, u.Status)
+
+	resp, body = postForm(t, f.e, f.adminCk, "/company/users/"+superUser.ID+"/admin", url.Values{"csrf": {f.tok}, "admin": {"true"}})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	require.Contains(t, body, "belongs to an admin")
+	u, err = f.e.st.UserByID(ctx, superUser.ID)
+	require.NoError(t, err)
+	require.False(t, u.CompanyAdmin, "a superadmin's phone must never be promoted to company admin")
+
+	// The same refusal directly at the Deps layer, per Review Focus.
+	caller, err := f.e.st.UserByID(ctx, f.adminID)
+	require.NoError(t, err)
+	err = f.e.d.CompanySetStatus(ctx, caller, u, store.StatusDisabled, false, "")
+	require.Error(t, err)
+	err = f.e.d.CompanySetCompanyAdmin(ctx, caller, u, true, "")
+	require.Error(t, err)
+}
+
+func TestSuperadminCannotAssignASuperadminPhoneIntoACompany(t *testing.T) {
+	e := withDevices(t, &devStub{})
+	ctx := context.Background()
+	// "+27825550100" signs in as itself: the one real superadmin account
+	// every test in this package shares.
+	super, _ := signedIn(t, e, "+27825550100")
+	tok := csrfFor(t, e, super)
+	co, err := e.st.CreateCompany(ctx, "Acme")
+	require.NoError(t, err)
+
+	resp, body := postForm(t, e, super, "/admin/companies/"+co.ID+"/assign", url.Values{"csrf": {tok}, "identifier": {"+27825550100"}})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	require.Contains(t, body, "belongs to an admin")
+
+	u, err := e.st.UserByPhone(ctx, "+27825550100")
+	require.NoError(t, err)
+	require.Nil(t, u.CompanyID, "a superadmin's own account must never be pulled into a company")
+}
+
+func TestSuperadminCreateCompanyRefusesSuperadminPhoneAsFirstAdmin(t *testing.T) {
+	e := withDevices(t, &devStub{})
+	ctx := context.Background()
+	super, _ := signedIn(t, e, "+27825550100")
+	tok := csrfFor(t, e, super)
+
+	resp, body := postForm(t, e, super, "/admin/companies", url.Values{"csrf": {tok}, "name": {"Acme"}, "admin_phone": {"+27825550100"}})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Contains(t, body, "belongs to an admin")
+
+	list, err := e.st.ListCompanies(ctx)
+	require.NoError(t, err)
+	require.Empty(t, list, "refusing before the company is created leaves no orphan company behind")
+
+	u, err := e.st.UserByPhone(ctx, "+27825550100")
+	require.NoError(t, err)
+	require.Nil(t, u.CompanyID)
+}
+
+// ---------------------------------------- never undo a Superadmin's disable
+
+// TestCompanyAdminCannotReEnableAnAccountSuperadminDisabled covers the
+// third security-review finding: a company admin's own re-enable must
+// never silently override a disable Superadmin made through /admin/users
+// (logged "user_disabled"). It may only reverse a disable from its OWN
+// tier (logged "company_user_disabled" by CompanySetStatus itself) - see
+// CompanySetStatus's own doc comment for why this reads Store.LastStatusAction
+// rather than the account's current Status alone.
+func TestCompanyAdminCannotReEnableAnAccountSuperadminDisabled(t *testing.T) {
+	f := newCompanyAdminFixture(t)
+	ctx := context.Background()
+
+	superCk, _ := signedIn(t, f.e, "+27825550100")
+	superTok := csrfFor(t, f.e, superCk)
+	resp, _ := postForm(t, f.e, superCk, "/admin/users/"+f.memberID+"/status", url.Values{"csrf": {superTok}, "status": {"disabled"}})
+	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
+	u, err := f.e.st.UserByID(ctx, f.memberID)
+	require.NoError(t, err)
+	require.Equal(t, store.StatusDisabled, u.Status)
+
+	resp, body := postForm(t, f.e, f.adminCk, "/company/users/"+f.memberID+"/status", url.Values{"csrf": {f.tok}, "status": {"active"}})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	require.Contains(t, body, "Superadmin disabled this account")
+	u, err = f.e.st.UserByID(ctx, f.memberID)
+	require.NoError(t, err)
+	require.Equal(t, store.StatusDisabled, u.Status, "a company admin must never silently undo a Superadmin's own disable")
+}

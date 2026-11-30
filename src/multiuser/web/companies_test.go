@@ -509,3 +509,50 @@ func TestCompanyAdminCannotReEnableAnAccountSuperadminDisabled(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, store.StatusDisabled, u.Status, "a company admin must never silently undo a Superadmin's own disable")
 }
+
+// TestCompanyAdminCannotLaunderAwaySuperadminsDisableByReDisabling proves
+// the laundering attempt itself fails: an earlier version of the guard
+// checked LastStatusAction only on the re-enable branch, which a company
+// admin could defeat by first calling this SAME route with status=disabled
+// on an account that was ALREADY disabled by Superadmin (nothing stops
+// disabling an already-disabled account) - that write would succeed and
+// log a fresh "company_user_disabled" row, becoming the new "most recent"
+// action, so an immediate re-enable would then read THAT row and pass
+// clean. The fix checks LastStatusAction before every status-changing
+// attempt, not only re-enable, so the laundering disable itself is refused
+// and the marker is never overwritten.
+func TestCompanyAdminCannotLaunderAwaySuperadminsDisableByReDisabling(t *testing.T) {
+	f := newCompanyAdminFixture(t)
+	ctx := context.Background()
+
+	superCk, _ := signedIn(t, f.e, "+27825550100")
+	superTok := csrfFor(t, f.e, superCk)
+	resp, _ := postForm(t, f.e, superCk, "/admin/users/"+f.memberID+"/status", url.Values{"csrf": {superTok}, "status": {"disabled"}})
+	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
+
+	assertStillSuperadminDisabled := func() {
+		t.Helper()
+		u, err := f.e.st.UserByID(ctx, f.memberID)
+		require.NoError(t, err)
+		require.Equal(t, store.StatusDisabled, u.Status)
+		lastAction, found, err := f.e.st.LastStatusAction(ctx, f.memberID)
+		require.NoError(t, err)
+		require.True(t, found)
+		require.Equal(t, "user_disabled", lastAction, "the marker must never be overwritten by a company admin's own action")
+	}
+	assertStillSuperadminDisabled()
+
+	// The laundering attempt: disable an already-disabled account through
+	// the company admin's own route.
+	resp, body := postForm(t, f.e, f.adminCk, "/company/users/"+f.memberID+"/status", url.Values{"csrf": {f.tok}, "status": {"disabled"}})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	require.Contains(t, body, "Superadmin disabled this account")
+	assertStillSuperadminDisabled()
+
+	// With the marker intact, the re-enable that used to slip through is
+	// still refused too.
+	resp, body = postForm(t, f.e, f.adminCk, "/company/users/"+f.memberID+"/status", url.Values{"csrf": {f.tok}, "status": {"active"}})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	require.Contains(t, body, "Superadmin disabled this account")
+	assertStillSuperadminDisabled()
+}

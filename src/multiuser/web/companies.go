@@ -433,16 +433,31 @@ func (d Deps) CompanyAddUser(ctx context.Context, caller *store.User, typed, ip 
 //     so a row that somehow ended up with company membership pointing at a
 //     superadmin's own phone (through some other path) must still be
 //     protected here, not only at the paths that assign company membership.
-//   - re-ENABLING is refused when the account's last logged status action
-//     was "user_disabled" - a Superadmin's own disable, from /admin/users,
-//     never a company admin's own "company_user_disabled". A company admin
-//     may only reverse a disable from their OWN tier; silently overriding a
-//     higher tier's decision, with nothing recording the conflict, is
-//     exactly the gap this check exists to close. (Store.LastStatusAction
-//     is a dedicated query rather than reusing ListAudit, whose own
-//     "user_id = ? OR actor_id = ?" WHERE would also match rows where
-//     target was merely the ACTOR of some unrelated action - the wrong
-//     question for "who most recently changed THIS account's own status".)
+//   - EVERY status-changing attempt on this target - disable as much as
+//     enable - is refused once the account's last logged status action was
+//     "user_disabled" (a Superadmin's own disable, from /admin/users, never
+//     a company admin's own "company_user_disabled"). This check is
+//     deliberately NOT limited to the re-enable branch: an earlier version
+//     only checked when status == active, which let a company admin
+//     launder the marker - call this same route with status=disabled on an
+//     account ALREADY disabled by Superadmin (nothing stops disabling an
+//     already-disabled account), which writes a fresh "company_user_disabled"
+//     row that becomes the new "most recent" action; a re-enable
+//     immediately after then reads THAT row and passes clean. Checking
+//     before ANY write, not only a re-enable, closes it: once Superadmin's
+//     disable is the account's last logged action, a company admin has no
+//     action on this route that can write a new row and overwrite the
+//     marker - not disable (already disabled, refused here first), not
+//     enable (refused here too). Only Superadmin's own /admin/users route
+//     (which never calls this check) can move the account off that state.
+//     A company admin may only ever reverse a disable from their OWN tier;
+//     silently overriding a higher tier's decision, with nothing recording
+//     the conflict, is exactly the gap this check exists to close.
+//     (Store.LastStatusAction is a dedicated query rather than reusing
+//     ListAudit, whose own "user_id = ? OR actor_id = ?" WHERE would also
+//     match rows where target was merely the ACTOR of some unrelated
+//     action - the wrong question for "who most recently changed THIS
+//     account's own status".)
 func (d Deps) CompanySetStatus(ctx context.Context, caller, target *store.User, status string, unlink bool, ip string) error {
 	if err := d.CheckCompanyAdmin(caller, target); err != nil {
 		return err
@@ -456,14 +471,14 @@ func (d Deps) CompanySetStatus(ctx context.Context, caller, target *store.User, 
 	if status == store.StatusDisabled && target.ID == caller.ID {
 		return refuse("You can't disable your own account.")
 	}
-	if status == store.StatusActive {
-		lastAction, found, err := d.Store.LastStatusAction(ctx, target.ID)
-		if err != nil {
-			return err
-		}
-		if found && lastAction == "user_disabled" {
-			return refuse("Superadmin disabled this account. Ask them to re-enable it.")
-		}
+	// Checked for BOTH disable and enable, before any write - see the
+	// "laundering" note above for why this must not be limited to re-enable.
+	lastAction, found, err := d.Store.LastStatusAction(ctx, target.ID)
+	if err != nil {
+		return err
+	}
+	if found && lastAction == "user_disabled" {
+		return refuse("Superadmin disabled this account. Ask them to re-enable it.")
 	}
 	if err := d.Store.SetUserStatus(ctx, target.ID, status); err != nil {
 		if errors.Is(err, store.ErrDeleting) {

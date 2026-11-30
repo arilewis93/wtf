@@ -203,7 +203,7 @@ func (d Deps) renderCSP(c fiber.Ctx, status int, name, title string, data any, p
 	u, _ := auth.UserFrom(c.Context())
 	p := page{Product: d.ProductName, Title: title, User: u, Superadmin: d.Auth.IsSuperadmin(u),
 		CompanyAdmin: u != nil && u.Status == store.StatusActive && u.CompanyID != nil && u.CompanyAdmin,
-		CSRF: d.Auth.CSRFToken(c), Path: c.Path(), PublicURL: strings.TrimRight(d.PublicURL, "/"), Data: data}
+		CSRF:         d.Auth.CSRFToken(c), Path: c.Path(), PublicURL: strings.TrimRight(d.PublicURL, "/"), Data: data}
 	if p.Superadmin {
 		// Derived at render time (house rule T2); a failed count just hides it.
 		p.Waiting, _ = d.Store.WaitlistCount(c.Context(), store.WaitlistWaiting)

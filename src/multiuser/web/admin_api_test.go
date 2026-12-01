@@ -7,8 +7,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/auth"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/owners"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/store"
 	"github.com/gofiber/fiber/v3"
@@ -26,7 +28,27 @@ import (
 // here).
 func withAdminAPIRoutes(t *testing.T, stub *devStub) *env {
 	t.Helper()
+	return mountAdminAPIApp(newEnv(t), stub)
+}
+
+// unclaimedSuperadminPhone is on the superadmin allowlist of
+// withAdminAPIRoutesAndUnclaimedSuperadmin's env but never has an account:
+// the exact shape of the escalation where a provisioning-scoped key names a
+// superadmin's number before that superadmin has ever signed in.
+const unclaimedSuperadminPhone = "+27825550177"
+
+// withAdminAPIRoutesAndUnclaimedSuperadmin is withAdminAPIRoutes with a
+// second allowlisted phone (unclaimedSuperadminPhone) besides newEnv's own
+// "+27825550100", kept local so no other test's numbers change meaning.
+func withAdminAPIRoutesAndUnclaimedSuperadmin(t *testing.T) *env {
+	t.Helper()
 	e := newEnv(t)
+	e.d.Auth = auth.New(auth.Config{Secret: []byte("0123456789abcdef0123456789abcdef"), SessionTTL: 30 * 24 * time.Hour,
+		Superadmins: map[string]bool{"+27825550100": true, unclaimedSuperadminPhone: true}, Secure: true}, e.st)
+	return mountAdminAPIApp(e, &devStub{})
+}
+
+func mountAdminAPIApp(e *env, stub *devStub) *env {
 	e.d.Devices = owners.NewScopedDevices(stub, e.st)
 	app := fiber.New(fiber.Config{ErrorHandler: ErrorHandler(e.d)})
 	app.Use(e.d.Auth.Middleware())
@@ -347,4 +369,81 @@ func TestCreatingAUserWithAnUnknownCompanyIDStillSucceedsButNamesTheFailure(t *t
 	u, err := e.st.UserByID(context.Background(), parsed.Results.UserID)
 	require.NoError(t, err)
 	require.Nil(t, u.CompanyID, "never half-assigned to a company that doesn't exist")
+}
+
+// Security: a provisioning-scoped key naming a phone on the superadmin
+// allowlist that has no account yet is refused, and NOTHING is created - no
+// user row, no key. Superadmin status is a pure phone match, so the account
+// this would otherwise create is a full superadmin the instant it exists,
+// and its freshly minted key (handed straight back here) would be a
+// superadmin's own key: a bounded credential escalating to an unbounded one.
+// The refusal never says why, so it does not reveal who the superadmins are.
+func TestAProvisioningKeyCannotCreateAnAccountForASuperadminsPhone(t *testing.T) {
+	e := withAdminAPIRoutesAndUnclaimedSuperadmin(t)
+	ctx := context.Background()
+	_, adminID := signedIn(t, e, "+27825550100")
+	provKey, _, err := e.st.CreateProvisioningAPIKey(ctx, adminID, "chatter")
+	require.NoError(t, err)
+	before, err := e.st.ListUsers(ctx)
+	require.NoError(t, err)
+
+	resp, body := postAdminAPIUsers(t, e, provKey, "+27 82 555 0177")
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, body)
+	require.Contains(t, body, "VALIDATION_ERROR")
+	require.Contains(t, body, "This number can't be provisioned this way.")
+	require.NotContains(t, strings.ToLower(body), "admin", "the refusal does not say whose number it is")
+	require.NotContains(t, body, store.APIKeyPrefix, "no key handed back")
+
+	_, err = e.st.UserByPhone(ctx, unclaimedSuperadminPhone)
+	require.ErrorIs(t, err, store.ErrNotFound, "no account created")
+	after, err := e.st.ListUsers(ctx)
+	require.NoError(t, err)
+	require.Len(t, after, len(before), "no user row of any kind")
+}
+
+// Behaviour (no regression): a superadmin's OWN ordinary key can still
+// create that very account - the restriction is on the provisioning-scoped
+// credential, not on superadmin phones being uncreatable.
+func TestASuperadminsOwnKeyCanStillCreateAnAccountForASuperadminsPhone(t *testing.T) {
+	e := withAdminAPIRoutesAndUnclaimedSuperadmin(t)
+	ctx := context.Background()
+	_, adminID := signedIn(t, e, "+27825550100")
+	key, _, err := e.st.CreateAPIKey(ctx, adminID, "admin's own")
+	require.NoError(t, err)
+
+	resp, body := postAdminAPIUsers(t, e, key, unclaimedSuperadminPhone)
+	require.Equal(t, http.StatusCreated, resp.StatusCode, body)
+	u, err := e.st.UserByPhone(ctx, unclaimedSuperadminPhone)
+	require.NoError(t, err)
+	require.Equal(t, unclaimedSuperadminPhone, u.Phone)
+}
+
+// Behaviour (not over-broad): with the same env, the same provisioning key
+// still creates an ordinary, non-allowlisted account as before.
+func TestAProvisioningKeyStillCreatesAnOrdinaryPhoneBesideAnUnclaimedSuperadmin(t *testing.T) {
+	e := withAdminAPIRoutesAndUnclaimedSuperadmin(t)
+	ctx := context.Background()
+	_, adminID := signedIn(t, e, "+27825550100")
+	provKey, _, err := e.st.CreateProvisioningAPIKey(ctx, adminID, "chatter")
+	require.NoError(t, err)
+
+	resp, body := postAdminAPIUsers(t, e, provKey, "+15555550125")
+	require.Equal(t, http.StatusCreated, resp.StatusCode, body)
+	_, err = e.st.UserByPhone(ctx, "+15555550125")
+	require.NoError(t, err)
+}
+
+// Security (anti-enumeration): a superadmin's number that DOES already have
+// an account gets the same "already has an account" answer any other
+// registered number gets, so the provisioning key cannot tell a
+// superadmin's existing account from anybody else's.
+func TestAProvisioningKeyHearsTheOrdinaryDuplicateAnswerForAnExistingSuperadmin(t *testing.T) {
+	e := withAdminAPIRoutesAndUnclaimedSuperadmin(t)
+	_, adminID := signedIn(t, e, "+27825550100")
+	provKey, _, err := e.st.CreateProvisioningAPIKey(context.Background(), adminID, "chatter")
+	require.NoError(t, err)
+
+	resp, body := postAdminAPIUsers(t, e, provKey, "+27825550100")
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, body)
+	require.Contains(t, body, "already has an account")
 }

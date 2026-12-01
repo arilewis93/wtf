@@ -437,6 +437,25 @@ func (d Deps) signinLink(ctx context.Context, phone string) (string, error) {
 // AdminAddUser creates an account for typed (any spelling of a full number)
 // and returns its number, a one-time sign-in link and its user id.
 func (d Deps) AdminAddUser(ctx context.Context, caller *store.User, typed, ip string) (phone, link, userID string, err error) {
+	return d.adminAddUser(ctx, caller, typed, ip, store.ScopeFull)
+}
+
+// provisionedAccountRefusedMessage is the one answer a provisioning-scoped
+// key gets when the number it names may not be created with it. It never
+// says why, so it reveals nothing about who is on the superadmin allowlist
+// (the same discipline as challengeNotRequestableMessage).
+const provisionedAccountRefusedMessage = "This number can't be provisioned this way."
+
+// adminAddUser is AdminAddUser, told the scope of the credential the call
+// came in on. A provisioning-scoped key may never create an account for a
+// number on the superadmin allowlist: superadmin status is a pure phone
+// match, so that account would be a full superadmin the moment it exists,
+// and MountAdminAPI hands its freshly minted key straight back - a bounded
+// credential escalating to an unbounded one. Checked after the
+// existing-account lookup, so a superadmin number that already has an
+// account hears the same "already has an account" as any other number, and
+// before anything is created.
+func (d Deps) adminAddUser(ctx context.Context, caller *store.User, typed, ip, scope string) (phone, link, userID string, err error) {
 	if err := d.CheckSuperadmin(caller); err != nil {
 		return "", "", "", err
 	}
@@ -448,6 +467,9 @@ func (d Deps) AdminAddUser(ctx context.Context, caller *store.User, typed, ip st
 		return "", "", "", refuse("That number already has an account. Use Get sign-in link on its row instead.")
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return "", "", "", err
+	}
+	if scope == store.ScopeProvisioning && d.Auth.IsSuperadminPhone(phone) {
+		return "", "", "", refuse(provisionedAccountRefusedMessage)
 	}
 	var u *store.User
 	if d.DefaultMaxDevices > 0 {

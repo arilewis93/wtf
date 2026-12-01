@@ -57,7 +57,9 @@ func MountAdminAPI(app *fiber.App, d Deps) {
 			})
 		}
 
-		phone, _, userID, err := d.AdminAddUser(c.Context(), caller, body.Phone, c.IP())
+		// The credential's scope goes in with the call: a provisioning-scoped
+		// key may not name a superadmin's number (see adminAddUser).
+		phone, _, userID, err := d.adminAddUser(c.Context(), caller, body.Phone, c.IP(), scope)
 		var r *Refusal
 		switch {
 		case errors.As(err, &r):

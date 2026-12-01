@@ -377,7 +377,7 @@ func TestCreatingAUserWithAnUnknownCompanyIDStillSucceedsButNamesTheFailure(t *t
 // this would otherwise create is a full superadmin the instant it exists,
 // and its freshly minted key (handed straight back here) would be a
 // superadmin's own key: a bounded credential escalating to an unbounded one.
-// The refusal never says why, so it does not reveal who the superadmins are.
+// The refusal is the ordinary duplicate answer, so it reveals nothing.
 func TestAProvisioningKeyCannotCreateAnAccountForASuperadminsPhone(t *testing.T) {
 	e := withAdminAPIRoutesAndUnclaimedSuperadmin(t)
 	ctx := context.Background()
@@ -390,8 +390,8 @@ func TestAProvisioningKeyCannotCreateAnAccountForASuperadminsPhone(t *testing.T)
 	resp, body := postAdminAPIUsers(t, e, provKey, "+27 82 555 0177")
 	require.Equal(t, http.StatusBadRequest, resp.StatusCode, body)
 	require.Contains(t, body, "VALIDATION_ERROR")
-	require.Contains(t, body, "This number can't be provisioned this way.")
-	require.NotContains(t, strings.ToLower(body), "admin", "the refusal does not say whose number it is")
+	require.Contains(t, body, "already has an account", "the ordinary duplicate answer, never words of its own")
+	require.NotContains(t, strings.ToLower(body), "superadmin", "the refusal does not say whose number it is")
 	require.NotContains(t, body, store.APIKeyPrefix, "no key handed back")
 
 	_, err = e.st.UserByPhone(ctx, unclaimedSuperadminPhone)
@@ -446,4 +446,26 @@ func TestAProvisioningKeyHearsTheOrdinaryDuplicateAnswerForAnExistingSuperadmin(
 	resp, body := postAdminAPIUsers(t, e, provKey, "+27825550100")
 	require.Equal(t, http.StatusBadRequest, resp.StatusCode, body)
 	require.Contains(t, body, "already has an account")
+}
+
+// Security (anti-enumeration, byte for byte): refusing an allowlisted
+// number with no account must produce EXACTLY the response an ordinary
+// already-registered number gets - status, code and message - so no
+// sequence of probes with a provisioning key can single out a superadmin's
+// number, whether or not that superadmin has ever signed in. Similar-looking
+// is not enough: any unique string is itself the signal.
+func TestRefusingASuperadminsPhoneIsByteIdenticalToAnOrdinaryDuplicate(t *testing.T) {
+	e := withAdminAPIRoutesAndUnclaimedSuperadmin(t)
+	_, adminID := signedIn(t, e, "+27825550100")
+	_, _ = signedIn(t, e, "+27825550101")
+	provKey, _, err := e.st.CreateProvisioningAPIKey(context.Background(), adminID, "chatter")
+	require.NoError(t, err)
+
+	dupResp, dupBody := postAdminAPIUsers(t, e, provKey, "+27825550101")
+	saResp, saBody := postAdminAPIUsers(t, e, provKey, unclaimedSuperadminPhone)
+	require.Equal(t, http.StatusBadRequest, dupResp.StatusCode, dupBody)
+	require.Equal(t, dupResp.StatusCode, saResp.StatusCode)
+	require.Equal(t, dupBody, saBody, "the two refusals cannot be told apart")
+	_, err = e.st.UserByPhone(context.Background(), unclaimedSuperadminPhone)
+	require.ErrorIs(t, err, store.ErrNotFound, "still nothing created")
 }

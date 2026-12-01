@@ -437,6 +437,27 @@ func (d Deps) signinLink(ctx context.Context, phone string) (string, error) {
 // AdminAddUser creates an account for typed (any spelling of a full number)
 // and returns its number, a one-time sign-in link and its user id.
 func (d Deps) AdminAddUser(ctx context.Context, caller *store.User, typed, ip string) (phone, link, userID string, err error) {
+	return d.adminAddUser(ctx, caller, typed, ip, store.ScopeFull)
+}
+
+// alreadyHasAccountMessage is Add user's answer for a number that already
+// has an account, and ALSO the answer a provisioning-scoped key gets for a
+// superadmin's number that has none yet. One literal for both, so the two
+// refusals are byte-identical and a provisioning key cannot pick out a
+// never-signed-in superadmin by probing (the same discipline as
+// challengeNotRequestableMessage). Never give the second case its own words.
+const alreadyHasAccountMessage = "That number already has an account. Use Get sign-in link on its row instead."
+
+// adminAddUser is AdminAddUser, told the scope of the credential the call
+// came in on. A provisioning-scoped key may never create an account for a
+// number on the superadmin allowlist: superadmin status is a pure phone
+// match, so that account would be a full superadmin the moment it exists,
+// and MountAdminAPI hands its freshly minted key straight back - a bounded
+// credential escalating to an unbounded one. Checked after the
+// existing-account lookup and before anything is created, and refused with
+// alreadyHasAccountMessage, so every allowlisted number - with an account or
+// without - answers exactly as any other registered number does.
+func (d Deps) adminAddUser(ctx context.Context, caller *store.User, typed, ip, scope string) (phone, link, userID string, err error) {
 	if err := d.CheckSuperadmin(caller); err != nil {
 		return "", "", "", err
 	}
@@ -445,9 +466,12 @@ func (d Deps) AdminAddUser(ctx context.Context, caller *store.User, typed, ip st
 		return "", "", "", refuse("Enter a full number with its country code, like +27 82 555 0100.")
 	}
 	if _, err := d.Store.UserByPhone(ctx, phone); err == nil {
-		return "", "", "", refuse("That number already has an account. Use Get sign-in link on its row instead.")
+		return "", "", "", refuse(alreadyHasAccountMessage)
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return "", "", "", err
+	}
+	if scope == store.ScopeProvisioning && d.Auth.IsSuperadminPhone(phone) {
+		return "", "", "", refuse(alreadyHasAccountMessage)
 	}
 	var u *store.User
 	if d.DefaultMaxDevices > 0 {

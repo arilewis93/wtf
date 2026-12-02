@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/store"
@@ -398,10 +399,77 @@ func TestCompanyAdminCannotCreateAccountForSuperadminPhone(t *testing.T) {
 	f := newCompanyAdminFixture(t)
 	resp, body := postForm(t, f.e, f.adminCk, "/company/users", url.Values{"csrf": {f.tok}, "phone": {"+27825550100"}})
 	require.Equal(t, http.StatusOK, resp.StatusCode)
-	require.Contains(t, body, "belongs to an admin")
+	require.Contains(t, body, "already has an account", "the ordinary duplicate answer, never words of its own")
 	require.NotContains(t, body, "/signin/verify?t=", "no sign-in link must ever be minted for an allowlisted phone")
 	_, err := f.e.st.UserByPhone(context.Background(), "+27825550100")
 	require.ErrorIs(t, err, store.ErrNotFound, "no account must be created for an allowlisted phone at all")
+}
+
+// Security (anti-enumeration, byte for byte): a company admin's Add user
+// must answer an allowlisted number that has no account EXACTLY as it
+// answers an ordinary number that already has one - same status, same
+// page - so typing candidate numbers into Add user cannot single out who is
+// on the superadmin allowlist. The form echoes back what was typed, so each
+// body has its own typed input masked before comparing: that echo is the
+// caller's own input, not something the server knows. Everything else must
+// match byte for byte; similar-looking is not enough, since any unique
+// string is itself the signal.
+func TestCompanyAddUserRefusesASuperadminsPhoneByteIdenticallyToAnOrdinaryDuplicate(t *testing.T) {
+	f := newCompanyAdminFixture(t)
+	const ordinaryTaken = "+27825550204" // another company's member: has an account
+	const superadmin = "+27825550100"    // allowlisted, no account in this fixture
+	_, err := f.e.st.UserByPhone(context.Background(), superadmin)
+	require.ErrorIs(t, err, store.ErrNotFound, "precondition: the superadmin has never signed in")
+
+	dupResp, dupBody := postForm(t, f.e, f.adminCk, "/company/users", url.Values{"csrf": {f.tok}, "phone": {ordinaryTaken}})
+	saResp, saBody := postForm(t, f.e, f.adminCk, "/company/users", url.Values{"csrf": {f.tok}, "phone": {superadmin}})
+
+	require.Equal(t, http.StatusOK, dupResp.StatusCode, dupBody)
+	require.Contains(t, dupBody, "already has an account")
+	require.Equal(t, dupResp.StatusCode, saResp.StatusCode)
+	require.NotContains(t, saBody, "belongs to an admin", "the refusal never says whose number it is")
+	// The echo is HTML-escaped ("&#43;2782..."), so mask the digits, which
+	// appear verbatim either way.
+	mask := func(body, typed string) string {
+		digits := strings.TrimPrefix(typed, "+")
+		require.Contains(t, body, digits, "the mask must actually find the echo, or it masks nothing")
+		return strings.ReplaceAll(body, digits, "<typed>")
+	}
+	require.Equal(t, mask(dupBody, ordinaryTaken), mask(saBody, superadmin), "the two refusals cannot be told apart")
+
+	_, err = f.e.st.UserByPhone(context.Background(), superadmin)
+	require.ErrorIs(t, err, store.ErrNotFound, "still nothing created for the allowlisted number")
+}
+
+// A superadmin's number that DOES have an account (in some other company or
+// none) hears the same ordinary duplicate answer too.
+func TestCompanyAddUserRefusesAClaimedSuperadminPhoneWithTheOrdinaryDuplicateAnswer(t *testing.T) {
+	f := newCompanyAdminFixture(t)
+	_, _ = signedIn(t, f.e, "+27825550100")
+	resp, body := postForm(t, f.e, f.adminCk, "/company/users", url.Values{"csrf": {f.tok}, "phone": {"+27825550100"}})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Contains(t, body, "That number already has an account.")
+	require.NotContains(t, body, "/signin/verify?t=")
+}
+
+// CompanySetStatus and CompanySetCompanyAdmin also say "belongs to an
+// admin", but they are no oracle: the target is a user id from the path,
+// not a typed phone, and the company check runs first, so only a member of
+// the caller's OWN company (whose phone their Users page already shows) can
+// ever reach that refusal. A superadmin's account anywhere else answers
+// exactly as an id that does not exist. This pins that ordering.
+func TestCompanyAdminActionsOnASuperadminOutsideTheCompanyLookLikeAnUnknownID(t *testing.T) {
+	f := newCompanyAdminFixture(t)
+	_, superID := signedIn(t, f.e, "+27825550100") // a personal account, no company
+	for _, path := range []string{"/status", "/admin"} {
+		form := url.Values{"csrf": {f.tok}, "status": {"disabled"}, "admin": {"true"}}
+		unkResp, unkBody := postForm(t, f.e, f.adminCk, "/company/users/no-such-user"+path, form)
+		saResp, saBody := postForm(t, f.e, f.adminCk, "/company/users/"+superID+path, form)
+		require.Equal(t, http.StatusNotFound, unkResp.StatusCode, path)
+		require.Equal(t, unkResp.StatusCode, saResp.StatusCode, path)
+		require.Equal(t, unkBody, saBody, path)
+		require.NotContains(t, saBody, "belongs to an admin", path)
+	}
 }
 
 // TestCompanyAdminCannotActOnASuperadminPhoneTarget is the Review Focus's

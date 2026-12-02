@@ -375,6 +375,16 @@ func (d Deps) CompanyListUsers(ctx context.Context, caller *store.User) ([]Compa
 	return out, nil
 }
 
+// companyAlreadyHasAccountMessage is a company admin's Add user answer for a
+// number that already has an account, and ALSO its answer for a superadmin's
+// number that has none yet. One literal for both, so the two refusals are
+// byte-identical and a company admin cannot pick out who is on the
+// superadmin allowlist by typing numbers into Add user (the same discipline
+// as actions.go's provisioning-key refusal). Never give the second case its
+// own words. It does not point at "Get sign-in link" as Superadmin's Add
+// user does, because a company admin's Users page has no such action.
+const companyAlreadyHasAccountMessage = "That number already has an account."
+
 // CompanyAddUser creates a user directly into the CALLER's own company -
 // never a company read from the request in any form; the only company this
 // can ever create into is *caller.CompanyID, resolved from their own
@@ -387,20 +397,24 @@ func (d Deps) CompanyAddUser(ctx context.Context, caller *store.User, typed, ip 
 	if err != nil {
 		return "", "", "", refuse("Enter a full number with its country code, like +27 82 555 0100.")
 	}
+	if _, err := d.Store.UserByPhone(ctx, phone); err == nil {
+		return "", "", "", refuse(companyAlreadyHasAccountMessage)
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return "", "", "", err
+	}
 	// Superadmin status is a pure phone match against the server's own
 	// allowlist (auth.Manager.IsSuperadmin), completely independent of any
 	// User row - so an allowlisted-but-unclaimed phone has no account yet
 	// and nothing stops a company admin creating one for it otherwise.
 	// Minting that account's one-time sign-in link (below) would hand a
 	// company admin a way to sign in AS that phone and become a superadmin
-	// outright. Refused before anything is created or any link minted.
+	// outright. Refused before anything is created or any link minted, with
+	// the ordinary duplicate answer, so every allowlisted number - with an
+	// account or without - answers exactly as any registered number does.
+	// Checked after the account lookup so both refusals have done the same
+	// work before answering.
 	if d.Auth.IsSuperadminPhone(phone) {
-		return "", "", "", refuse("That number belongs to an admin.")
-	}
-	if _, err := d.Store.UserByPhone(ctx, phone); err == nil {
-		return "", "", "", refuse("That number already has an account.")
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return "", "", "", err
+		return "", "", "", refuse(companyAlreadyHasAccountMessage)
 	}
 	limit := d.DefaultMaxDevices
 	if limit < 1 {

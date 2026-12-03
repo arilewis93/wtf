@@ -5,6 +5,7 @@ import (
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/upload"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/gofiber/fiber/v3"
 )
 
@@ -26,7 +27,19 @@ func InitRestUpload(app fiber.Router, store *upload.Store) {
 		if err := store.Upload(c.Params("id"), body); err != nil {
 			return uploadError(c, err)
 		}
-		return c.JSON(fiber.Map{"status": "uploaded"})
+		// This repo's own REST envelope (utils.ResponseData), matching the
+		// standard `utils.ResponseData` success-reply convention used across
+		// ui/rest, so this endpoint needs no special-cased success parser.
+		// Not uploadError's own shape right below: that one is a raw
+		// fiber.Map putting "status" in the JSON body, while
+		// utils.ResponseData tags Status json:"-" and never emits it - a
+		// pre-existing inconsistency in this file's own error replies that
+		// this PR doesn't fix.
+		return c.JSON(utils.ResponseData{
+			Status:  fiber.StatusOK,
+			Code:    "SUCCESS",
+			Message: "File uploaded",
+		})
 	})
 
 	// The trailing segment is wildcarded and never inspected - only :id is

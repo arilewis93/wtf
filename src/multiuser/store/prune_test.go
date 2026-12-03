@@ -55,6 +55,41 @@ func TestPruneKeepsLiveRows(t *testing.T) {
 	require.NoError(t, err, "users are never pruned")
 }
 
+// Behaviour: pruning also removes ownership-challenge rows that can never
+// be used again (expired-unused, or used past a short grace period - the
+// same grace login_tokens already gets, and for the same reason:
+// VerifyOwnershipChallenge reads the challenge's phone back right after
+// marking it used, and a sweep landing in between must not turn that read
+// into a bare "no rows" error). A live, unused, unexpired challenge
+// survives.
+func TestPruneExpiredRemovesOwnershipChallengesButKeepsLiveOnes(t *testing.T) {
+	st := openTest(t)
+	ctx := context.Background()
+	t0 := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
+	st.Now = func() time.Time { return t0 }
+
+	liveID, _, err := st.CreateOwnershipChallenge(ctx, "+27821234567", 5*time.Minute)
+	require.NoError(t, err)
+	expiredID, _, err := st.CreateOwnershipChallenge(ctx, "+27821234567", time.Minute)
+	require.NoError(t, err)
+	usedID, usedCode, err := st.CreateOwnershipChallenge(ctx, "+27821234568", time.Hour)
+	require.NoError(t, err)
+	_, err = st.VerifyOwnershipChallenge(ctx, usedID, usedCode)
+	require.NoError(t, err)
+
+	// Two minutes on: expiredID's one-minute ttl is long past, and usedID's
+	// used_at is past the grace period, but liveID (5-minute ttl, unused)
+	// is still well within its window.
+	st.Now = func() time.Time { return t0.Add(2 * time.Minute) }
+	counts, err := st.PruneExpired(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, counts.OwnershipChallenges)
+
+	require.Zero(t, countRows(t, st, "ownership_challenges", "id", expiredID))
+	require.Zero(t, countRows(t, st, "ownership_challenges", "id", usedID))
+	require.Equal(t, 1, countRows(t, st, "ownership_challenges", "id", liveID), "a live, unused, unexpired challenge survives")
+}
+
 // Behaviour: a session exactly at its expiry instant is already dead
 // (SessionUser refuses it), so pruning takes it; one a second later stays.
 func TestPruneSessionBoundary(t *testing.T) {

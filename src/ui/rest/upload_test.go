@@ -2,6 +2,7 @@ package rest
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -55,6 +56,28 @@ func getUploadAt(t *testing.T, app *fiber.App, path string) *http.Response {
 	resp, err := app.Test(req)
 	require.NoError(t, err)
 	return resp
+}
+
+// The PUT success reply must match this repo's own REST envelope
+// (utils.ResponseData: {"code":"SUCCESS", "message": ..., "results": ...}),
+// the same shape uploadError already uses for every refusal right below it
+// in upload.go - not a one-off {"status": "uploaded"} that needs its own
+// special-cased parser.
+func TestUploadRoutePutSuccessResponseMatchesTheRESTEnvelope(t *testing.T) {
+	app, store := newUploadTestApp(t)
+	id, err := store.Create("device-1", time.Minute, config.WhatsappSettingMaxImageSize)
+	require.NoError(t, err)
+
+	resp := putUpload(t, app, id, onePixelPNG)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	var parsed struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&parsed))
+	assert.Equal(t, "SUCCESS", parsed.Code)
+	assert.NotEmpty(t, parsed.Message)
 }
 
 func TestUploadRouteRoundTrips(t *testing.T) {

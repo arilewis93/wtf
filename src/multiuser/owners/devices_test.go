@@ -39,6 +39,10 @@ func (s *innerStub) LoginDevice(_ context.Context, id string) (domainApp.LoginRe
 	s.touched = append(s.touched, id)
 	return domainApp.LoginResponse{}, nil
 }
+func (s *innerStub) CurrentLoginAttempt(_ context.Context, id string) (domainApp.LoginResponse, bool, error) {
+	s.touched = append(s.touched, id)
+	return domainApp.LoginResponse{}, false, nil
+}
 func (s *innerStub) LoginDeviceWithCode(_ context.Context, id, _ string) (string, error) {
 	s.touched = append(s.touched, id)
 	return "", nil
@@ -87,6 +91,7 @@ func TestScopedDevicesIsolation(t *testing.T) {
 		"GetDevice":              func() error { _, err := svc.GetDevice(ctxA, "d_b1"); return err },
 		"RemoveDevice":           func() error { return svc.RemoveDevice(ctxA, "d_b1") },
 		"LoginDevice":            func() error { _, err := svc.LoginDevice(ctxA, "d_b1"); return err },
+		"CurrentLoginAttempt":    func() error { _, _, err := svc.CurrentLoginAttempt(ctxA, "d_b1"); return err },
 		"LoginDeviceWithCode":    func() error { _, err := svc.LoginDeviceWithCode(ctxA, "d_b1", "123"); return err },
 		"LogoutDevice":           func() error { return svc.LogoutDevice(ctxA, "d_b1") },
 		"ReconnectDevice":        func() error { return svc.ReconnectDevice(ctxA, "d_b1") },

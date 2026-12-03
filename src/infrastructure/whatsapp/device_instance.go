@@ -4,6 +4,7 @@ import (
 	"sync"
 	"time"
 
+	domainApp "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/app"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"go.mau.fi/whatsmeow"
@@ -28,6 +29,14 @@ type DeviceInstance struct {
 	passkeyChallenge     *types.WebAuthnPublicKey
 	passkeyCode          string
 	passkeySkipHandoffUX bool
+
+	// Pending, unpaired QR/pairing-code login attempt, set by Login (WTF:
+	// usecase/app.go) while it is running and not yet paired. A caller
+	// polling for a QR image (devices.go's qr.png route) resumes this
+	// instead of starting a fresh Login every time, so repeated polling
+	// cannot interrupt a scan in progress by restarting the login under it.
+	loginAttempt       *domainApp.LoginResponse
+	loginAttemptExpiry time.Time
 }
 
 func NewDeviceInstance(deviceID string, client *whatsmeow.Client, chatStorageRepo domainChatStorage.IChatStorageRepository) *DeviceInstance {
@@ -122,7 +131,8 @@ func (d *DeviceInstance) SetClient(client *whatsmeow.Client) {
 // ResetClient detaches the WhatsApp client and clears the session-derived identity
 // (jid, phone number) so the slot can be re-paired with a fresh client on the next
 // login. The device id, display name and creation time are preserved, keeping the
-// slot in place after a logout.
+// slot in place after a logout. Any pending login attempt is dropped too: the
+// client it was running against is gone, so nothing is left to resume.
 func (d *DeviceInstance) ResetClient() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -131,6 +141,8 @@ func (d *DeviceInstance) ResetClient() {
 	d.adJID = ""
 	d.phoneNumber = ""
 	d.state = domainDevice.DeviceStateDisconnected
+	d.loginAttempt = nil
+	d.loginAttemptExpiry = time.Time{}
 }
 
 // SetChatStorage swaps the chat storage repository for this device.
@@ -221,6 +233,39 @@ func (d *DeviceInstance) ClearPasskeyState() {
 	d.passkeyChallenge = nil
 	d.passkeyCode = ""
 	d.passkeySkipHandoffUX = false
+}
+
+// SetLoginAttempt records resp as the currently running, unpaired login
+// attempt's latest response, resumable until expiry. Login (usecase/app.go)
+// calls this each time it writes a new QR image, so a caller polling for the
+// current attempt always gets the most recently generated code still
+// within its window.
+func (d *DeviceInstance) SetLoginAttempt(resp domainApp.LoginResponse, expiry time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	cp := resp
+	d.loginAttempt = &cp
+	d.loginAttemptExpiry = expiry
+}
+
+// LoginAttempt returns the currently running, unpaired login attempt, if
+// one is recorded and has not expired.
+func (d *DeviceInstance) LoginAttempt() (domainApp.LoginResponse, bool) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.loginAttempt == nil || time.Now().After(d.loginAttemptExpiry) {
+		return domainApp.LoginResponse{}, false
+	}
+	return *d.loginAttempt, true
+}
+
+// ClearLoginAttempt drops the recorded login attempt: it paired, the device
+// logged out, or a fresh login is about to replace it.
+func (d *DeviceInstance) ClearLoginAttempt() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.loginAttempt = nil
+	d.loginAttemptExpiry = time.Time{}
 }
 
 func (d *DeviceInstance) SetOnLoggedOut(callback func(deviceID string)) {

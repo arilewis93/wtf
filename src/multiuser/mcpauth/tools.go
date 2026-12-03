@@ -391,8 +391,16 @@ func (t tools) qr(ctx context.Context, id string) (*mcpg.CallToolResult, error) 
 		logrus.WithError(err).Warnf("[WTF] MCP link %s", id)
 		return mcpg.NewToolResultError("We couldn't start linking (device_id " + id + "). Try again with this device_id."), nil
 	}
-	text := fmt.Sprintf("Scan this QR code in WhatsApp > Linked devices > Link a device within %d seconds. device_id %s", int(resp.Duration.Seconds()), id)
-	info := map[string]any{"device_id": id, "expires_in": int(resp.Duration.Seconds()), "qr_code": resp.Code}
+	// resp.Duration is domainApp.LoginResponse's own field: despite its
+	// time.Duration type, usecase/app.go stores a PLAIN COUNT OF SECONDS in
+	// it (evt.Timeout / time.Second / 2 - a doc comment there explains why),
+	// not real nanosecond-based duration. Calling .Seconds() on it (as this
+	// used to) divides that already-small integer by 1e9 a second time,
+	// truncating any realistic window to 0 - "scan within 0 seconds", every
+	// time. int64(resp.Duration) reads it the way it is actually written.
+	expiresIn := int64(resp.Duration)
+	text := fmt.Sprintf("Scan this QR code in WhatsApp > Linked devices > Link a device within %d seconds. device_id %s", expiresIn, id)
+	info := map[string]any{"device_id": id, "expires_in": expiresIn, "qr_code": resp.Code}
 	png, rerr := os.ReadFile(filepath.Clean(resp.ImagePath))
 	if rerr != nil {
 		return ok(info, text+" (QR image unavailable; qr_code holds its text)")

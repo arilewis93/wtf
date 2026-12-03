@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -234,6 +235,86 @@ func TestSweepRemovesExpiredTicketsAndTheirFiles(t *testing.T) {
 
 	_, _, err = s.Fetch(id)
 	assert.ErrorIs(t, err, ErrNotFound, "a swept ticket is gone entirely, not merely expired")
+}
+
+// Security (Greptile finding): on a host shared with other OS users, a
+// world-readable upload (0o644) let anyone on the box read a screenshot
+// without ever needing to know its ticket id.
+func TestUploadedFilePermissionsExcludeGroupAndOther(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permission bits don't apply on Windows")
+	}
+	s := newTestStore(t)
+	id, err := s.Create("device-1", time.Minute, 1<<20)
+	require.NoError(t, err)
+	require.NoError(t, s.Upload(id, onePixelPNG))
+
+	path, _, err := s.Fetch(id)
+	require.NoError(t, err)
+
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(),
+		"an uploaded screenshot must not be group- or world-readable")
+}
+
+// Regression: Upload releases the lock, writes the file to disk, then
+// re-acquires the lock to record filePath. If the ticket is expired out of
+// the map (a concurrent Sweep/Fetch/Upload) in that window, the file it
+// just wrote was never recorded against any ticket and nothing would ever
+// clean it up - a permanent orphan. afterDiskWrite is the test seam that
+// lands deterministically in that exact window; nil in production.
+func TestUploadDoesNotLeakTheFileWhenTheTicketExpiresDuringTheWrite(t *testing.T) {
+	s := newTestStore(t)
+	id, err := s.Create("device-1", time.Hour, 1<<20) // not expired when Upload starts
+	require.NoError(t, err)
+
+	s.afterDiskWrite = func() {
+		s.mu.Lock()
+		delete(s.tickets, id) // what a concurrent expireLocked would have done
+		s.mu.Unlock()
+	}
+
+	err = s.Upload(id, onePixelPNG)
+	assert.ErrorIs(t, err, ErrExpired, "the ticket vanished mid-write; the upload did not really succeed")
+
+	entries, readErr := os.ReadDir(s.dir)
+	require.NoError(t, readErr)
+	assert.Empty(t, entries, "the just-written file must not survive the ticket that owned it")
+}
+
+// Regression: expireLocked used to unconditionally delete(s.tickets, id)
+// regardless of whether os.Remove(t.filePath) succeeded. If removal fails
+// for a reason other than "already gone" (permissions, a transient disk
+// issue, or here a non-empty directory sitting where a file path was
+// expected), the ticket must stay in the map so a later Sweep retries it -
+// losing a few bytes of bookkeeping is far cheaper than leaking the file
+// (or directory) forever with nothing left to ever find it again.
+func TestExpireLockedKeepsTheTicketWhenRemovalFails(t *testing.T) {
+	s := newTestStore(t)
+	id, err := s.Create("device-1", -time.Second, 1<<20) // already expired
+	require.NoError(t, err)
+
+	// A non-empty directory where expireLocked expects a plain file: a
+	// real, deterministic os.Remove failure (ENOTEMPTY) that is NOT "already
+	// gone".
+	dir := filepath.Join(s.dir, "not-really-a-file")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "child"), []byte("x"), 0o600))
+
+	s.mu.Lock()
+	s.tickets[id].filePath = dir
+	s.mu.Unlock()
+
+	s.Sweep()
+
+	s.mu.Lock()
+	_, stillThere := s.tickets[id]
+	s.mu.Unlock()
+	assert.True(t, stillThere, "a failed removal must not drop the ticket; a later Sweep needs to retry it")
+
+	_, statErr := os.Stat(dir)
+	assert.NoError(t, statErr, "the directory must still be there since removal genuinely failed")
 }
 
 func TestUploadReleasesItsClaimWhenTheDiskWriteFails(t *testing.T) {

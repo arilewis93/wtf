@@ -91,6 +91,33 @@ func TestAdminCreateCompanyWithNewNumberCreatesItsFirstAdmin(t *testing.T) {
 	require.True(t, u.CompanyAdmin)
 }
 
+// Regression: AdminCreateCompany used to create the company BEFORE checking
+// whether the proposed admin phone already belongs to a different company -
+// a refusal on that check still left the just-created company behind, and
+// every retry of the same refused request created another orphan.
+func TestAdminCreateCompanyRefusingAnAdminPhoneAlreadyInACompanyLeavesNoOrphanCompany(t *testing.T) {
+	e := withDevices(t, &devStub{})
+	ctx := context.Background()
+	admin, _ := signedIn(t, e, "+27825550100")
+	_, memberID := signedIn(t, e, "+27825550101")
+	tok := csrfFor(t, e, admin)
+	existing, err := e.st.CreateCompany(ctx, "Existing")
+	require.NoError(t, err)
+	_, err = e.st.SetUserCompany(ctx, memberID, &existing.ID)
+	require.NoError(t, err)
+
+	before, err := e.st.ListCompanies(ctx)
+	require.NoError(t, err)
+
+	resp, body := postForm(t, e, admin, "/admin/companies", url.Values{"csrf": {tok}, "name": {"Acme"}, "admin_phone": {"+27825550101"}})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Contains(t, body, "already belongs to a company")
+
+	after, err := e.st.ListCompanies(ctx)
+	require.NoError(t, err)
+	require.Len(t, after, len(before), "a refused request must not leave an orphan company behind")
+}
+
 // --------------------------------------------------------------- assign/remove
 
 func TestSuperadminAssignsExistingPersonalUserIntoCompany(t *testing.T) {

@@ -26,12 +26,16 @@ func (s *Store) DeleteLoginTokensFor(ctx context.Context, phone string) error {
 //     hold a phone number), and the lines the user wrote as an admin lose
 //     their IP (their detail is about someone else, so it stays);
 //   - one account_deleted line is written, naming the user id only;
+//   - every ownership-challenge row for phone is deleted - they store the
+//     plaintext phone number, and once the account they were proving
+//     ownership of is gone there is no account left for
+//     VerifyOwnershipChallenge to ever resolve one back to again;
 //   - the user row is deleted, and foreign keys cascade to sessions,
 //     passkeys, device owners and API keys.
 //
 // The audit log itself is kept (it is never pruned). ErrNotFound, with
 // nothing written, when there is no such user, so a repeat is harmless.
-func (s *Store) EraseUser(ctx context.Context, id string) error {
+func (s *Store) EraseUser(ctx context.Context, id, phone string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -54,6 +58,11 @@ func (s *Store) EraseUser(ctx context.Context, id string) error {
 		`INSERT INTO audit_log (user_id, actor_id, action, device_id, ip, detail, at) VALUES (?, '', ?, '', '', '', ?)`,
 		id, ActionAccountDeleted, s.now()); err != nil {
 		return err
+	}
+	if phone != "" {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM ownership_challenges WHERE phone = ?`, phone); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, id); err != nil {
 		return err

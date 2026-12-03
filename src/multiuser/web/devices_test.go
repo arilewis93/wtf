@@ -26,6 +26,14 @@ type devStub struct {
 	reconnectErr error
 	qrPath       string
 	loggedIn     bool
+
+	// loginCalls counts real LoginDevice calls; attempt is what
+	// CurrentLoginAttempt resumes once one has happened, enough to prove the
+	// qr.png route's own resume-instead-of-restart logic (see
+	// TestQRPollResumesTheRunningLoginInsteadOfRestartingIt) without a real
+	// DeviceInstance/whatsmeow client.
+	loginCalls int
+	attempt    *domainApp.LoginResponse
 }
 
 func (s *devStub) ListDevices(context.Context) ([]domainDevice.Device, error) { return s.devices, nil }
@@ -44,7 +52,16 @@ func (s *devStub) AddDevice(_ context.Context, id string, _ *chatstorage.DeviceW
 }
 func (s *devStub) RemoveDevice(context.Context, string) error { return nil }
 func (s *devStub) LoginDevice(context.Context, string) (domainApp.LoginResponse, error) {
-	return domainApp.LoginResponse{ImagePath: s.qrPath, Duration: 20}, nil
+	s.loginCalls++
+	resp := domainApp.LoginResponse{ImagePath: s.qrPath, Duration: 20}
+	s.attempt = &resp
+	return resp, nil
+}
+func (s *devStub) CurrentLoginAttempt(context.Context, string) (domainApp.LoginResponse, bool, error) {
+	if s.loggedIn || s.attempt == nil {
+		return domainApp.LoginResponse{}, false, nil
+	}
+	return *s.attempt, true, nil
 }
 func (s *devStub) LoginDeviceWithCode(context.Context, string, string) (string, error) {
 	return "ABCD-EFGH", nil
@@ -144,6 +161,35 @@ func TestHomeListsOnlyMyDevicesAndQRIsOwnerChecked(t *testing.T) {
 	resp, _ = e.do(t, req)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.Equal(t, "image/png", resp.Header.Get("Content-Type"))
+}
+
+// Regression: app.js's data-qr-refresh polls /ui/devices/:id/qr.png every
+// 20 seconds to pick up a rotated QR code, but the route used to call
+// LoginDevice on EVERY request - which disconnects the current, possibly
+// mid-scan client and starts a brand-new login, replacing the code the
+// person might be partway through scanning. A second request shortly after
+// the first must resume the running attempt (CurrentLoginAttempt) instead
+// of starting a new one, while still serving a valid QR image.
+func TestQRPollResumesTheRunningLoginInsteadOfRestartingIt(t *testing.T) {
+	qr := filepath.Join(t.TempDir(), "scan-qr.png")
+	require.NoError(t, os.WriteFile(qr, []byte("\x89PNG fake"), 0o600))
+	stub := &devStub{devices: []domainDevice.Device{{ID: "d_mine"}}, qrPath: qr}
+	e := withDevices(t, stub)
+	ck, me := signedIn(t, e, "+27825550101")
+	require.NoError(t, e.st.SetOwner(context.Background(), "d_mine", me))
+
+	req := httptest.NewRequest(http.MethodGet, "/ui/devices/d_mine/qr.png", nil)
+	req.AddCookie(ck)
+	resp, _ := e.do(t, req)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, 1, stub.loginCalls, "the first poll starts the login")
+
+	req = httptest.NewRequest(http.MethodGet, "/ui/devices/d_mine/qr.png", nil)
+	req.AddCookie(ck)
+	resp, _ = e.do(t, req)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, "image/png", resp.Header.Get("Content-Type"))
+	require.Equal(t, 1, stub.loginCalls, "the second poll must resume, not restart, the login")
 }
 
 func TestStatusRefreshesWhenLinked(t *testing.T) {

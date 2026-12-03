@@ -11,6 +11,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// wrongCode returns a 6-digit guess provably different from code, by
+// bumping its first digit (wrapping 9 to 0). A fixed literal like "000000"
+// has a 1-in-1,000,000 chance of BEING the real code - randomCode can
+// legitimately generate it - which would make a "this guess must be wrong"
+// assertion flaky exactly that often.
+func wrongCode(code string) string {
+	d := (code[0] - '0' + 1) % 10
+	return string(rune('0'+d)) + code[1:]
+}
+
 func TestCreateOwnershipChallengeStoresOnlyTheHash(t *testing.T) {
 	st := openTest(t)
 	ctx := context.Background()
@@ -55,7 +65,7 @@ func TestVerifyOwnershipChallengeWrongCodeIncrementsAttemptsAndRefuses(t *testin
 	id, code, err := st.CreateOwnershipChallenge(ctx, "+27821234567", 5*time.Minute)
 	require.NoError(t, err)
 
-	_, err = st.VerifyOwnershipChallenge(ctx, id, "000000")
+	_, err = st.VerifyOwnershipChallenge(ctx, id, wrongCode(code))
 	require.ErrorIs(t, err, ErrNotFound)
 
 	var attempts int
@@ -84,7 +94,7 @@ func TestVerifyOwnershipChallengeSucceedsOnTheLastAllowedAttempt(t *testing.T) {
 	require.NoError(t, err)
 
 	for i := 0; i < MaxOwnershipChallengeAttempts-1; i++ {
-		_, err := st.VerifyOwnershipChallenge(ctx, id, "000000")
+		_, err := st.VerifyOwnershipChallenge(ctx, id, wrongCode(code))
 		require.ErrorIs(t, err, ErrNotFound)
 	}
 
@@ -101,7 +111,7 @@ func TestVerifyOwnershipChallengeRefusesAfterFiveWrongAttempts(t *testing.T) {
 	require.NoError(t, err)
 
 	for i := 0; i < MaxOwnershipChallengeAttempts; i++ {
-		_, err := st.VerifyOwnershipChallenge(ctx, id, "000000")
+		_, err := st.VerifyOwnershipChallenge(ctx, id, wrongCode(code))
 		require.ErrorIs(t, err, ErrNotFound)
 	}
 

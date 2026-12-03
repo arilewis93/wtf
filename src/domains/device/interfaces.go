@@ -16,6 +16,14 @@ type IDeviceUsecase interface {
 	AddDevice(ctx context.Context, deviceID string, webhook *chatstorage.DeviceWebhookConfig) (*Device, error)
 	RemoveDevice(ctx context.Context, deviceID string) error
 	LoginDevice(ctx context.Context, deviceID string) (app.LoginResponse, error)
+	// CurrentLoginAttempt reports deviceID's currently running, unpaired QR
+	// login attempt (ok is false once it is paired, expired, or never
+	// started) without starting a new one - unlike LoginDevice, which
+	// always starts (or restarts) a login. A caller polling for a QR image
+	// resumes the running attempt via this instead of calling LoginDevice
+	// again on every poll, which would disconnect a client mid-scan and
+	// interrupt it with a different code.
+	CurrentLoginAttempt(ctx context.Context, deviceID string) (app.LoginResponse, bool, error)
 	LoginDeviceWithCode(ctx context.Context, deviceID string, phone string) (string, error)
 	LogoutDevice(ctx context.Context, deviceID string) error
 	ReconnectDevice(ctx context.Context, deviceID string) error

@@ -60,6 +60,12 @@ type Store struct {
 	mu      sync.Mutex
 	tickets map[string]*ticket
 	dir     string
+	// afterDiskWrite, when set, runs once after Upload's disk write
+	// finishes and before Upload re-acquires its lock to record the
+	// result. It is the only way to deterministically land a test in the
+	// window a concurrent Sweep/Fetch/Upload could expire the ticket out
+	// from under this write; nil in production.
+	afterDiskWrite func()
 }
 
 // NewStore keeps uploaded files under dir, which must already exist.
@@ -161,7 +167,10 @@ func (s *Store) Upload(id string, body []byte) error {
 	path := filepath.Join(s.dir, id+extensionFor(mimeType))
 	s.mu.Unlock()
 
-	if err := os.WriteFile(path, body, 0o644); err != nil {
+	// 0o600 (owner only): on a host shared with other OS users, a
+	// world-readable upload let anyone read a screenshot without ever
+	// needing to know its ticket id.
+	if err := os.WriteFile(path, body, 0o600); err != nil {
 		os.Remove(path) // a partial file from a failed write (e.g. disk full)
 		s.mu.Lock()
 		t.uploaded = false // release the claim; the caller may retry
@@ -169,7 +178,23 @@ func (s *Store) Upload(id string, body []byte) error {
 		return err
 	}
 
+	if s.afterDiskWrite != nil {
+		s.afterDiskWrite() // test seam only; see its doc comment
+	}
+
 	s.mu.Lock()
+	// The ticket can have expired - and been dropped from the map by a
+	// concurrent Sweep/Fetch/Upload - in the window since the lock was
+	// released for the write above. t itself is still a live pointer, so
+	// writing t.filePath here would "succeed" into a struct nothing else
+	// can ever reach: the file just written would never be recorded
+	// against anything and would never be cleaned up. Remove it ourselves
+	// instead of letting it rot.
+	if _, stillPresent := s.tickets[id]; !stillPresent {
+		s.mu.Unlock()
+		os.Remove(path)
+		return ErrExpired
+	}
 	t.filePath = path
 	t.mimeType = mimeType
 	s.mu.Unlock()
@@ -216,9 +241,17 @@ func (s *Store) Sweep() {
 // the map entry in Fetch/Upload without touching the file, which made Sweep
 // (the only thing that ever removed a file) unable to find it again: a
 // permanently orphaned file, not merely a late one.
+//
+// If os.Remove fails for a reason other than the file already being gone,
+// the ticket is kept in the map rather than dropped, so a later Sweep tries
+// the removal again. The alternative - drop it anyway - loses a few bytes
+// of bookkeeping cheaply, but it also loses the only lead anything has on
+// where the file is, turning a retriable failure into a permanent leak.
 func (s *Store) expireLocked(id string, t *ticket) {
 	if t.filePath != "" {
-		os.Remove(t.filePath)
+		if err := os.Remove(t.filePath); err != nil && !os.IsNotExist(err) {
+			return
+		}
 	}
 	delete(s.tickets, id)
 }

@@ -237,7 +237,27 @@ func MountOwnershipChallenge(app *fiber.App, d Deps) {
 		// minted (store.APIKey keeps only a hash - see apikeys.go), so
 		// "reclaim" can only ever mean a FRESH key for the existing account,
 		// never reusing one issued earlier.
+		// The code is already spent (VerifyOwnershipChallenge marks used_at as
+		// part of succeeding) by the time this runs. Restructuring so the
+		// code is un-burned specifically on ErrTooManyKeys would not reopen
+		// VerifyOwnershipChallenge's own race: that race is governed entirely
+		// by the separate attempts counter and its charge-then-compare
+		// ordering, which un-burning used_at here would never touch - the
+		// brute-force attempt cap stays fully intact either way. The real
+		// reason not to do it is scope: it would add a second way for a
+		// verified challenge to still be usable, for a benefit (retrying the
+		// SAME code) that costs the caller no more than requesting a fresh
+		// one once a key is revoked. So the fix here is the clear refusal
+		// alone: ErrTooManyKeys must never reach the generic `return err`
+		// below, which answers an opaque 500 instead of telling the caller
+		// what to do.
 		raw, _, err := d.Store.CreateAPIKey(c.Context(), u.ID, "chatter-provisioned")
+		if errors.Is(err, store.ErrTooManyKeys) {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+				"status": fiber.StatusBadRequest, "code": "VALIDATION_ERROR",
+				"message": "This account already has the maximum number of API keys. Revoke one, then try again.",
+			})
+		}
 		if err != nil {
 			return err
 		}

@@ -178,9 +178,10 @@ func (d *Deleter) Delete(ctx context.Context, userID string) error {
 	}
 
 	// 6. One transaction: scrub their audit detail, write account_deleted
-	// (user id only), delete the user row. Cascades take passkeys and
-	// anything else still hanging off it.
-	if err := d.Store.EraseUser(ctx, u.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+	// (user id only), delete that phone's ownership-challenge rows, delete
+	// the user row. Cascades take passkeys and anything else still hanging
+	// off it.
+	if err := d.Store.EraseUser(ctx, u.ID, u.Phone); err != nil && !errors.Is(err, store.ErrNotFound) {
 		return fmt.Errorf("erase user: %w", err)
 	}
 	logrus.Infof("[WTF] account %s deleted (%d numbers)", u.ID, len(owned))

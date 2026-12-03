@@ -70,6 +70,16 @@ func postChallengeVerify(t *testing.T, e *env, bearer, challengeID, code string)
 	return e.do(t, req)
 }
 
+// wrongCode returns a 6-digit guess provably different from code, by
+// bumping its first digit (wrapping 9 to 0) - a fixed literal like "000000"
+// has a 1-in-1,000,000 chance of BEING the real code (randomCode can
+// legitimately generate it), which would make a "this guess must be wrong"
+// assertion flaky exactly that often.
+func wrongCode(code string) string {
+	d := (code[0] - '0' + 1) % 10
+	return string(rune('0'+d)) + code[1:]
+}
+
 // fakeSender is a Deps.SendWhatsApp stand-in that records every call: the
 // phone it was asked to text and the text itself, so a test can assert a
 // code was sent without coupling to the store's own code generation.
@@ -222,6 +232,50 @@ func TestVerifyingWithTheRightCodeReturnsTheExistingAccount(t *testing.T) {
 	require.Equal(t, store.ScopeFull, scope, "a usable, ordinary key for the existing account")
 }
 
+// Regression: VerifyOwnershipChallenge marks the code used, and the handler
+// then calls CreateAPIKey. An account already at MaxAPIKeysPerUser live
+// keys makes that mint fail with store.ErrTooManyKeys, which the handler
+// used to return as a bare `err` - an opaque 500. It must instead answer
+// with the same {status, code, message} VALIDATION_ERROR shape every other
+// refusal in this file uses.
+func TestVerifyingWhenTheAccountAlreadyHasTheMaximumKeysRefusesCleanly(t *testing.T) {
+	sender := &fakeSender{}
+	e := withOwnershipChallengeRoutes(t, &devStub{}, sender)
+	ctx := context.Background()
+	_, adminID := signedIn(t, e, "+27825550100")
+	provKey, _, err := e.st.CreateProvisioningAPIKey(ctx, adminID, "chatter")
+	require.NoError(t, err)
+	_, existingID := signedIn(t, e, "+27825550101")
+	for i := 0; i < store.MaxAPIKeysPerUser; i++ {
+		_, _, err := e.st.CreateAPIKey(ctx, existingID, "key")
+		require.NoError(t, err)
+	}
+
+	resp, body := postChallenge(t, e, provKey, "+27825550101")
+	require.Equal(t, http.StatusCreated, resp.StatusCode, body)
+	var reqParsed struct {
+		Results struct {
+			ChallengeID string `json:"challenge_id"`
+		} `json:"results"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &reqParsed))
+	code := sixDigitCode(t, sender.calls[0].text)
+
+	resp, body = postChallengeVerify(t, e, provKey, reqParsed.Results.ChallengeID, code)
+	require.NotEqual(t, http.StatusInternalServerError, resp.StatusCode, body)
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, body)
+
+	var parsed struct {
+		Status  int    `json:"status"`
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &parsed))
+	require.Equal(t, http.StatusBadRequest, parsed.Status)
+	require.Equal(t, "VALIDATION_ERROR", parsed.Code)
+	require.NotEmpty(t, parsed.Message)
+}
+
 // Behaviour: a wrong code refuses with the same {status, code, message}
 // shape every other refusal in this file uses, and never hands back a key.
 func TestVerifyingWithAWrongCodeRefuses(t *testing.T) {
@@ -240,8 +294,9 @@ func TestVerifyingWithAWrongCodeRefuses(t *testing.T) {
 		} `json:"results"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(body), &reqParsed))
+	code := sixDigitCode(t, sender.calls[0].text)
 
-	resp, body = postChallengeVerify(t, e, provKey, reqParsed.Results.ChallengeID, "000000")
+	resp, body = postChallengeVerify(t, e, provKey, reqParsed.Results.ChallengeID, wrongCode(code))
 	require.Equal(t, http.StatusBadRequest, resp.StatusCode, body)
 
 	var parsed struct {

@@ -127,22 +127,30 @@ func (d Deps) AdminCreateCompany(ctx context.Context, caller *store.User, name, 
 	if d.Auth.IsSuperadminPhone(phone) {
 		return nil, "", "", refuse("That number belongs to an admin.")
 	}
+	// Look up (and, for an existing account, refuse) BEFORE creating the
+	// company: CreateCompany used to run first, and a refusal here still
+	// left that company behind with no admin - every retry of the same
+	// refused request created another orphan.
+	existing, lookErr := d.Store.UserByPhone(ctx, phone)
+	if lookErr == nil && existing.CompanyID != nil {
+		return nil, "", "", refuse("That number already belongs to a company. Remove them from it first.")
+	}
+	if lookErr != nil && !errors.Is(lookErr, store.ErrNotFound) {
+		return nil, "", "", lookErr
+	}
+
 	co, err = d.Store.CreateCompany(ctx, name)
 	if err != nil {
 		return nil, "", "", err
 	}
 	var u *store.User
-	existing, lookErr := d.Store.UserByPhone(ctx, phone)
 	switch {
 	case lookErr == nil:
-		if existing.CompanyID != nil {
-			return nil, "", "", refuse("That number already belongs to a company. Remove them from it first.")
-		}
 		u, err = d.Store.SetUserCompany(ctx, existing.ID, &co.ID)
 		if err != nil {
 			return nil, "", "", err
 		}
-	case errors.Is(lookErr, store.ErrNotFound):
+	default: // errors.Is(lookErr, store.ErrNotFound), ruled out above
 		limit := d.DefaultMaxDevices
 		if limit < 1 {
 			limit = 2
@@ -155,8 +163,6 @@ func (d Deps) AdminCreateCompany(ctx context.Context, caller *store.User, name, 
 		if err != nil {
 			return nil, "", "", err
 		}
-	default:
-		return nil, "", "", lookErr
 	}
 	u, err = d.Store.SetCompanyAdmin(ctx, u.ID, true)
 	if err != nil {

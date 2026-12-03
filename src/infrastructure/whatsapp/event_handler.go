@@ -59,6 +59,7 @@ func handler(ctx context.Context, instance *DeviceInstance, rawEvt any) {
 		handleAppStateSyncComplete(ctx, client, evt)
 	case *events.PairSuccess:
 		instance.ClearPasskeyState()
+		instance.ClearLoginAttempt() // paired: nothing left to resume
 		handlePairSuccess(ctx, evt)
 	case *events.PairPasskeyRequest:
 		handlePairPasskeyRequest(instance, evt)
@@ -255,6 +256,7 @@ func handlePairPasskeyError(instance *DeviceInstance, evt *events.PairPasskeyErr
 func handleLoggedOut(instance *DeviceInstance) {
 	logrus.Warnf("[REMOTE_LOGOUT] Received LoggedOut event for device %s - user logged out from phone", instance.ID())
 	instance.ClearPasskeyState()
+	instance.ClearLoginAttempt()
 
 	if client := instance.GetClient(); client != nil {
 		client.Disconnect()

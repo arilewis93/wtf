@@ -56,6 +56,11 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 	// Disconnect first to ensure QR flow starts cleanly.
 	client.Disconnect()
 	instance.ClearPasskeyState()
+	// This call is about to replace whatever login attempt was running
+	// (the caller only reaches here when devices.go's qr.png route found
+	// nothing resumable - see CurrentLoginAttempt), so drop it rather than
+	// risk a stale attempt being served after this one fails.
+	instance.ClearLoginAttempt()
 
 	// Start every QR login on a fresh client. Disconnect emits no event, so the QR
 	// channel of a previous login stays registered on the client and, once its context
@@ -72,7 +77,13 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 	// has a short timeout (e.g. 45s) which would cancel the QR emitter
 	// and disconnect the client before the user can scan the code.
 	// Total QR window: ~160s (first code 60s + five codes at 20s each).
-	qrCtx, qrCancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	const qrWindow = 3 * time.Minute
+	qrCtx, qrCancel := context.WithTimeout(context.Background(), qrWindow)
+	// loginAttemptExpiry bounds how long a caller may resume this attempt
+	// (devices.go's qr.png route, via CurrentLoginAttempt) rather than
+	// starting a fresh Login - matching qrCtx's own window, so nothing is
+	// ever resumed past the point this goroutine itself gives up.
+	loginAttemptExpiry := time.Now().Add(qrWindow)
 
 	chImage := make(chan loginQRImage, 1) // Buffered to prevent goroutine leak
 	ch, err := client.GetQRChannel(qrCtx)
@@ -121,6 +132,19 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 					logrus.Errorf("[LOGIN][%s] Error when write qr code to file: %v", deviceID, err)
 					continue // Skip sending if QR generation failed
 				}
+				// Record this as the resumable attempt BEFORE trying to hand
+				// it to chImage below: chImage only ever delivers its first
+				// send to this call's own caller (the buffer is drained once,
+				// by the select a few lines down), so later rotations within
+				// this same window would otherwise be invisible to anyone
+				// polling for the current attempt - exactly the QR codes a
+				// person watching the screen would need next.
+				instance.SetLoginAttempt(domainApp.LoginResponse{
+					Code:      evt.Code,
+					Duration:  response.Duration,
+					ImagePath: qrPath,
+					ImageURL:  qrURL,
+				}, loginAttemptExpiry)
 				go func(path string, duration time.Duration) {
 					time.Sleep(duration * time.Second)
 					if err := os.Remove(path); err != nil && !os.IsNotExist(err) {

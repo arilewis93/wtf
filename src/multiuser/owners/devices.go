@@ -263,6 +263,16 @@ func (s *ScopedDevices) LoginDevice(ctx context.Context, id string) (domainApp.L
 	return s.inner.LoginDevice(ctx, id)
 }
 
+// CurrentLoginAttempt peeks at a running login attempt, ownership-checked
+// exactly like every other route here: a device that is not the caller's
+// own is reported exactly like one that does not exist.
+func (s *ScopedDevices) CurrentLoginAttempt(ctx context.Context, id string) (domainApp.LoginResponse, bool, error) {
+	if err := s.own(ctx, id); err != nil {
+		return domainApp.LoginResponse{}, false, err
+	}
+	return s.inner.CurrentLoginAttempt(ctx, id)
+}
+
 func (s *ScopedDevices) LoginDeviceWithCode(ctx context.Context, id, phone string) (string, error) {
 	if err := s.own(ctx, id); err != nil {
 		return "", err

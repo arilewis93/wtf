@@ -129,6 +129,27 @@ func (s *serviceDevice) LoginDevice(ctx context.Context, deviceID string) (domai
 	return s.app.Login(ctx, deviceID)
 }
 
+// CurrentLoginAttempt reports deviceID's currently running, unpaired QR
+// login attempt, if there is one. ok is false once the device has logged
+// in, the attempt has expired, or none was ever started - a caller
+// resumes the attempt when ok, and starts a fresh LoginDevice otherwise,
+// so repeated polling (the 20-second QR refresh) does not keep restarting
+// the login and interrupting a scan in progress.
+func (s *serviceDevice) CurrentLoginAttempt(_ context.Context, deviceID string) (domainApp.LoginResponse, bool, error) {
+	if s.manager == nil {
+		return domainApp.LoginResponse{}, false, fmt.Errorf("device manager not initialized")
+	}
+	inst, ok := s.manager.GetDevice(deviceID)
+	if !ok {
+		return domainApp.LoginResponse{}, false, pkgError.ErrDeviceNotFound
+	}
+	if inst.IsLoggedIn() {
+		return domainApp.LoginResponse{}, false, nil
+	}
+	resp, ok := inst.LoginAttempt()
+	return resp, ok, nil
+}
+
 func (s *serviceDevice) LoginDeviceWithCode(ctx context.Context, deviceID string, phone string) (string, error) {
 	if s.app == nil {
 		return "", fmt.Errorf("app usecase not initialized")

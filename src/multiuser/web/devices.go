@@ -72,15 +72,33 @@ func mountDevices(app *fiber.App, d Deps) {
 	})
 
 	app.Get("/ui/devices/:id/qr.png", page, func(c fiber.Ctx) error {
-		resp, err := d.Devices.LoginDevice(c.Context(), c.Params("id"))
+		id := c.Params("id")
+		// app.js refreshes this image every 20 seconds to pick up a rotated
+		// QR code - resume the running attempt if there is one, rather than
+		// calling LoginDevice (which disconnects the current client and
+		// starts a brand-new login) on every single poll. That used to
+		// interrupt a scan in progress by replacing its code mid-scan.
+		// LoginDevice runs only when there is genuinely nothing to resume:
+		// the first load, or a previous attempt that paired, expired or
+		// errored.
+		resp, ok, err := d.Devices.CurrentLoginAttempt(c.Context(), id)
 		if errors.Is(err, pkgError.ErrDeviceNotFound) {
 			return fiber.ErrNotFound
 		}
-		if errors.Is(err, pkgError.ErrAlreadyLoggedIn) {
-			return c.SendStatus(fiber.StatusConflict)
-		}
 		if err != nil {
 			return err
+		}
+		if !ok {
+			resp, err = d.Devices.LoginDevice(c.Context(), id)
+			if errors.Is(err, pkgError.ErrDeviceNotFound) {
+				return fiber.ErrNotFound
+			}
+			if errors.Is(err, pkgError.ErrAlreadyLoggedIn) {
+				return c.SendStatus(fiber.StatusConflict)
+			}
+			if err != nil {
+				return err
+			}
 		}
 		path := filepath.Clean(resp.ImagePath)
 		if strings.Contains(path, "..") {

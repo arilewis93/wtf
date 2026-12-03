@@ -53,10 +53,19 @@ func RemoveFile(delaySecond int, paths ...string) error {
 }
 
 // CreateFolder create new folder and sub folder if not exist
+//
+// Security: every current caller (cmd/root.go's statics/qrcode,
+// statics/senditems, statics/media, storages, storages/uploads,
+// storages/ui) is this app's own data directory, read and written only by
+// this process - nothing else needs group or world access, so 0700 (owner
+// only) rather than os.ModePerm (0777, world-writable). On a host shared
+// with other OS users, a 0777 directory let anyone list and, for
+// statics/media in particular, read every device's downloaded media
+// without ever needing to know a file's name.
 func CreateFolder(folderPath ...string) error {
 	for _, folder := range folderPath {
 		newFolder := filepath.Join(".", folder)
-		err := os.MkdirAll(newFolder, os.ModePerm)
+		err := os.MkdirAll(newFolder, 0o700)
 		if err != nil {
 			return err
 		}

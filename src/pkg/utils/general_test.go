@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -77,6 +78,29 @@ func (suite *UtilsTestSuite) TestCreateFolder() {
 	assert.NoError(suite.T(), err)
 	assert.True(suite.T(), err == nil)
 	os.RemoveAll(tempDir)
+}
+
+// Security (Greptile finding): CreateFolder used to MkdirAll with
+// os.ModePerm (0777, world-writable). Every one of its current callers
+// (cmd/root.go's statics/qrcode, statics/senditems, statics/media,
+// storages, storages/uploads, storages/ui) is this app's own data - nothing
+// else needs group or world access to it, the same reason downloaded media
+// and scheduled-send staging already write with 0600/0700 - so a directory
+// it creates must not be readable or writable by anyone but the process
+// that owns it.
+func (suite *UtilsTestSuite) TestCreateFolderPermissionsExcludeGroupAndOther() {
+	if runtime.GOOS == "windows" {
+		suite.T().Skip("Unix permission bits don't apply on Windows")
+	}
+	tempDir := "testdir-perm"
+	defer os.RemoveAll(tempDir)
+	err := utils.CreateFolder(tempDir)
+	assert.NoError(suite.T(), err)
+
+	info, err := os.Stat(tempDir)
+	assert.NoError(suite.T(), err)
+	assert.Equal(suite.T(), os.FileMode(0o700), info.Mode().Perm(),
+		"an app data directory must not be group- or world- readable/writable")
 }
 
 func (suite *UtilsTestSuite) TestPanicIfNeeded() {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -234,6 +235,27 @@ func TestSweepRemovesExpiredTicketsAndTheirFiles(t *testing.T) {
 
 	_, _, err = s.Fetch(id)
 	assert.ErrorIs(t, err, ErrNotFound, "a swept ticket is gone entirely, not merely expired")
+}
+
+// Security (Greptile finding): on a host shared with other OS users, a
+// world-readable upload (0o644) let anyone on the box read a screenshot
+// without ever needing to know its ticket id.
+func TestUploadedFilePermissionsExcludeGroupAndOther(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permission bits don't apply on Windows")
+	}
+	s := newTestStore(t)
+	id, err := s.Create("device-1", time.Minute, 1<<20)
+	require.NoError(t, err)
+	require.NoError(t, s.Upload(id, onePixelPNG))
+
+	path, _, err := s.Fetch(id)
+	require.NoError(t, err)
+
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(),
+		"an uploaded screenshot must not be group- or world-readable")
 }
 
 func TestUploadReleasesItsClaimWhenTheDiskWriteFails(t *testing.T) {

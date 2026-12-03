@@ -161,7 +161,10 @@ func (s *Store) Upload(id string, body []byte) error {
 	path := filepath.Join(s.dir, id+extensionFor(mimeType))
 	s.mu.Unlock()
 
-	if err := os.WriteFile(path, body, 0o644); err != nil {
+	// 0o600 (owner only): on a host shared with other OS users, a
+	// world-readable upload let anyone read a screenshot without ever
+	// needing to know its ticket id.
+	if err := os.WriteFile(path, body, 0o600); err != nil {
 		os.Remove(path) // a partial file from a failed write (e.g. disk full)
 		s.mu.Lock()
 		t.uploaded = false // release the claim; the caller may retry

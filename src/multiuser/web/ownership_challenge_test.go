@@ -70,6 +70,16 @@ func postChallengeVerify(t *testing.T, e *env, bearer, challengeID, code string)
 	return e.do(t, req)
 }
 
+// wrongCode returns a 6-digit guess provably different from code, by
+// bumping its first digit (wrapping 9 to 0) - a fixed literal like "000000"
+// has a 1-in-1,000,000 chance of BEING the real code (randomCode can
+// legitimately generate it), which would make a "this guess must be wrong"
+// assertion flaky exactly that often.
+func wrongCode(code string) string {
+	d := (code[0] - '0' + 1) % 10
+	return string(rune('0'+d)) + code[1:]
+}
+
 // fakeSender is a Deps.SendWhatsApp stand-in that records every call: the
 // phone it was asked to text and the text itself, so a test can assert a
 // code was sent without coupling to the store's own code generation.
@@ -240,8 +250,9 @@ func TestVerifyingWithAWrongCodeRefuses(t *testing.T) {
 		} `json:"results"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(body), &reqParsed))
+	code := sixDigitCode(t, sender.calls[0].text)
 
-	resp, body = postChallengeVerify(t, e, provKey, reqParsed.Results.ChallengeID, "000000")
+	resp, body = postChallengeVerify(t, e, provKey, reqParsed.Results.ChallengeID, wrongCode(code))
 	require.Equal(t, http.StatusBadRequest, resp.StatusCode, body)
 
 	var parsed struct {

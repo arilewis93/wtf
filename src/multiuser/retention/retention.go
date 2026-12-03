@@ -52,11 +52,12 @@ type Worker struct {
 
 // Report counts what one run removed.
 type Report struct {
-	Messages, Chats int64
-	ScheduledSends  int64
-	Files           int
-	Sessions        int64
-	LoginTokens     int64
+	Messages, Chats     int64
+	ScheduledSends      int64
+	Files               int
+	Sessions            int64
+	LoginTokens         int64
+	OwnershipChallenges int64
 }
 
 // RunOnce deletes everything older than now minus the window. Every step runs
@@ -102,7 +103,7 @@ func (w *Worker) RunOnce(ctx context.Context, now time.Time) (Report, error) {
 	}
 	if w.Accounts != nil {
 		c, err := w.Accounts.PruneExpired(ctx)
-		rep.Sessions, rep.LoginTokens = c.Sessions, c.LoginTokens
+		rep.Sessions, rep.LoginTokens, rep.OwnershipChallenges = c.Sessions, c.LoginTokens, c.OwnershipChallenges
 		if err != nil {
 			errs = append(errs, fmt.Errorf("accounts: %w", err))
 		}
@@ -142,7 +143,7 @@ func (w *Worker) runLogged(ctx context.Context, now time.Time) {
 	rep, err := w.RunOnce(ctx, now)
 	entry := logrus.WithFields(logrus.Fields{
 		"messages": rep.Messages, "chats": rep.Chats, "scheduled_sends": rep.ScheduledSends, "files": rep.Files,
-		"sessions": rep.Sessions, "login_tokens": rep.LoginTokens,
+		"sessions": rep.Sessions, "login_tokens": rep.LoginTokens, "ownership_challenges": rep.OwnershipChallenges,
 	})
 	if err != nil {
 		entry.Errorf("[WTF] retention run finished with errors: %v", err)

@@ -44,7 +44,7 @@ func TestEraseUserRecordsTheDeletionAndScrubsTheirAudit(t *testing.T) {
 	require.NoError(t, st.Audit(ctx, AuditEvent{UserID: bob.ID, ActorID: alice.ID, Action: "admin_set_limit", IP: "203.0.113.9", Detail: "2 -> 3"}))
 	require.NoError(t, st.Audit(ctx, AuditEvent{UserID: bob.ID, Action: "device_remove", IP: "198.51.100.7", Detail: "27825550101"}))
 
-	require.NoError(t, st.EraseUser(ctx, alice.ID))
+	require.NoError(t, st.EraseUser(ctx, alice.ID, alice.Phone))
 
 	_, err := st.UserByID(ctx, alice.ID)
 	require.ErrorIs(t, err, ErrNotFound)
@@ -76,7 +76,7 @@ func TestEraseUserRecordsTheDeletionAndScrubsTheirAudit(t *testing.T) {
 	_, err = st.UserByID(ctx, bob.ID)
 	require.NoError(t, err)
 
-	require.ErrorIs(t, st.EraseUser(ctx, alice.ID), ErrNotFound, "a second erase finds nothing")
+	require.ErrorIs(t, st.EraseUser(ctx, alice.ID, alice.Phone), ErrNotFound, "a second erase finds nothing")
 	rows, _, err = st.ListAudit(ctx, AuditQuery{UserID: alice.ID, Limit: 200})
 	require.NoError(t, err)
 	n := 0
@@ -86,4 +86,24 @@ func TestEraseUserRecordsTheDeletionAndScrubsTheirAudit(t *testing.T) {
 		}
 	}
 	require.Equal(t, 1, n, "a second erase writes no second line")
+}
+
+// Behaviour: erasing a user also deletes that phone's ownership-challenge
+// rows - they store the plaintext phone number, and nothing has a reason
+// to keep it once the account it was proving ownership for is gone.
+// Another phone's challenge survives.
+func TestEraseUserDeletesOwnershipChallengesForThePhone(t *testing.T) {
+	st := openTest(t)
+	ctx := context.Background()
+	alice := seedUser(t, st, "+27825550100", "d_alice")
+	bob := seedUser(t, st, "+27825550101", "d_bob")
+	_, _, err := st.CreateOwnershipChallenge(ctx, alice.Phone, 5*time.Minute)
+	require.NoError(t, err)
+	_, _, err = st.CreateOwnershipChallenge(ctx, bob.Phone, 5*time.Minute)
+	require.NoError(t, err)
+
+	require.NoError(t, st.EraseUser(ctx, alice.ID, alice.Phone))
+
+	require.Zero(t, countRows(t, st, "ownership_challenges", "phone", alice.Phone))
+	require.Equal(t, 1, countRows(t, st, "ownership_challenges", "phone", bob.Phone), "another phone's challenge survives")
 }

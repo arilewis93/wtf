@@ -105,66 +105,7 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 	// written under that device's media directory and served owner-checked.
 	qrDeviceCtx := whatsapp.ContextWithDevice(context.Background(), instance)
 
-	go func() {
-		defer qrCancel()
-		defer close(chImage) // Ensure channel is closed when done
-		for {
-			var evt whatsmeow.QRChannelItem
-			select {
-			case item, ok := <-ch:
-				if !ok {
-					return
-				}
-				evt = item
-			case <-qrCtx.Done():
-				// A superseded login's channel is never closed; stop with its QR window.
-				return
-			}
-			response.Code = evt.Code
-			response.Duration = evt.Timeout / time.Second / 2
-			if evt.Event == "code" {
-				qrPath, qrURL := loginQRTarget(qrDeviceCtx, fmt.Sprintf("scan-qr-%s.png", fiberUtils.UUIDv4()))
-				if err := os.MkdirAll(filepath.Dir(qrPath), 0755); err != nil {
-					logrus.Errorf("[LOGIN][%s] Error when create qr code directory: %v", deviceID, err)
-					continue
-				}
-				if err := qrcode.WriteFile(evt.Code, qrcode.Medium, 512, qrPath); err != nil {
-					logrus.Errorf("[LOGIN][%s] Error when write qr code to file: %v", deviceID, err)
-					continue // Skip sending if QR generation failed
-				}
-				// Record this as the resumable attempt BEFORE trying to hand
-				// it to chImage below: chImage only ever delivers its first
-				// send to this call's own caller (the buffer is drained once,
-				// by the select a few lines down), so later rotations within
-				// this same window would otherwise be invisible to anyone
-				// polling for the current attempt - exactly the QR codes a
-				// person watching the screen would need next.
-				instance.SetLoginAttempt(domainApp.LoginResponse{
-					Code:      evt.Code,
-					Duration:  response.Duration,
-					ImagePath: qrPath,
-					ImageURL:  qrURL,
-				}, loginAttemptExpiry)
-				go func(path string, duration time.Duration) {
-					time.Sleep(duration * time.Second)
-					if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-						logrus.Errorf("[LOGIN][%s] error when remove qrImage file: %v", deviceID, err)
-					}
-				}(qrPath, response.Duration)
-				select {
-				case chImage <- loginQRImage{path: qrPath, url: qrURL}:
-				case <-qrCtx.Done():
-					logrus.Warnf("[LOGIN][%s] QR context canceled while sending QR path", deviceID)
-					return
-				}
-			} else if evt.Event == whatsmeow.QRChannelEventPasskeyRequest || evt.Event == whatsmeow.QRChannelEventPasskeyResponse {
-				// Passkey events are broadcast by the global event handler and served via /app/passkey endpoints.
-				logrus.Infof("[LOGIN][%s] passkey pairing event: %s", deviceID, evt.Event)
-			} else {
-				logrus.Errorf("[LOGIN][%s] error when get qrCode %s %v", deviceID, evt.Event, evt.Error)
-			}
-		}
-	}()
+	go service.runQRLoop(deviceID, instance, qrDeviceCtx, qrCtx, qrCancel, ch, chImage, loginAttemptExpiry)
 
 	if err = client.Connect(); err != nil {
 		qrCancel()
@@ -180,6 +121,8 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 		if !ok {
 			return response, fmt.Errorf("QR channel closed without receiving image")
 		}
+		response.Code = image.code
+		response.Duration = image.duration
 		response.ImagePath = image.path
 		response.ImageURL = image.url
 	case <-ctx.Done():
@@ -189,6 +132,96 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 	}
 
 	return response, nil
+}
+
+// runQRLoop drains ch - the whatsmeow QR rotation channel for one Login
+// call - writing each new code to disk, recording it as the device's
+// resumable login attempt, and offering it to chImage for Login's own
+// one-shot caller.
+//
+// chImage only ever has its first send read: Login's select above drains it
+// exactly once, and nothing reads it again for the rest of the QR window.
+// A blocking send here therefore deadlocks this loop from the second
+// rotation that actually fills the buffer onward - rotation 1 fills the
+// empty buffer and is drained by Login, rotation 2 fills it again with
+// nobody left to drain it, and rotation 3's send then blocks until qrCtx
+// expires (the whole login window), freezing SetLoginAttempt on a QR code
+// whose own cleanup timer deletes the file underneath it a few seconds
+// later - every poll for the rest of the window then 404s. SetLoginAttempt
+// is called before the send and never depends on it, so the fix is a
+// non-blocking send: a dropped rotation here is already visible to anyone
+// polling via SetLoginAttempt above, which is the data that actually
+// matters.
+func (service *serviceApp) runQRLoop(
+	deviceID string,
+	instance *whatsapp.DeviceInstance,
+	qrDeviceCtx context.Context,
+	qrCtx context.Context,
+	qrCancel context.CancelFunc,
+	ch <-chan whatsmeow.QRChannelItem,
+	chImage chan loginQRImage,
+	loginAttemptExpiry time.Time,
+) {
+	defer qrCancel()
+	defer close(chImage) // Ensure channel is closed when done
+	for {
+		var evt whatsmeow.QRChannelItem
+		select {
+		case item, ok := <-ch:
+			if !ok {
+				return
+			}
+			evt = item
+		case <-qrCtx.Done():
+			// A superseded login's channel is never closed; stop with its QR window.
+			return
+		}
+		duration := evt.Timeout / time.Second / 2
+		if evt.Event == "code" {
+			qrPath, qrURL := loginQRTarget(qrDeviceCtx, fmt.Sprintf("scan-qr-%s.png", fiberUtils.UUIDv4()))
+			if err := os.MkdirAll(filepath.Dir(qrPath), 0755); err != nil {
+				logrus.Errorf("[LOGIN][%s] Error when create qr code directory: %v", deviceID, err)
+				continue
+			}
+			if err := qrcode.WriteFile(evt.Code, qrcode.Medium, 512, qrPath); err != nil {
+				logrus.Errorf("[LOGIN][%s] Error when write qr code to file: %v", deviceID, err)
+				continue // Skip sending if QR generation failed
+			}
+			// Record this as the resumable attempt BEFORE trying to hand
+			// it to chImage below: chImage only ever delivers its first
+			// send to this call's own caller (the buffer is drained once,
+			// by the select a few lines down), so later rotations within
+			// this same window would otherwise be invisible to anyone
+			// polling for the current attempt - exactly the QR codes a
+			// person watching the screen would need next.
+			instance.SetLoginAttempt(domainApp.LoginResponse{
+				Code:      evt.Code,
+				Duration:  duration,
+				ImagePath: qrPath,
+				ImageURL:  qrURL,
+			}, loginAttemptExpiry)
+			go func(path string, duration time.Duration) {
+				time.Sleep(duration * time.Second)
+				if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+					logrus.Errorf("[LOGIN][%s] error when remove qrImage file: %v", deviceID, err)
+				}
+			}(qrPath, duration)
+			// Non-blocking: nothing drains chImage past Login's own
+			// one-shot read, so a blocking send here would freeze every
+			// later rotation (and the SetLoginAttempt above with it) the
+			// moment a second rotation filled the buffer. See the
+			// function's own doc comment.
+			select {
+			case chImage <- loginQRImage{path: qrPath, url: qrURL, code: evt.Code, duration: duration}:
+			default:
+			}
+		} else if evt.Event == whatsmeow.QRChannelEventPasskeyRequest || evt.Event == whatsmeow.QRChannelEventPasskeyResponse {
+			// Passkey events are broadcast by the global event handler and served via /app/passkey endpoints.
+			logrus.Infof("[LOGIN][%s] passkey pairing event: %s", deviceID, evt.Event)
+		} else {
+			logrus.Errorf("[LOGIN][%s] error when get qrCode %s %v", deviceID, evt.Event, evt.Error)
+		}
+	}
 }
 
 func (service *serviceApp) LoginWithCode(ctx context.Context, deviceID string, phoneNumber string) (loginCode string, err error) {

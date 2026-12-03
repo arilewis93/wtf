@@ -32,7 +32,12 @@ func (s *stubAppService) Status(_ context.Context, deviceID string) (bool, bool,
 }
 func (s *stubAppService) Login(_ context.Context, deviceID string) (domainApp.LoginResponse, error) {
 	s.loginDeviceID = deviceID
-	return domainApp.LoginResponse{ImagePath: "/nonexistent/qr.png", Code: "QRDATA", Duration: 30 * time.Second}, nil
+	// Duration is usecase/app.go's own convention despite its time.Duration
+	// type: a PLAIN COUNT OF SECONDS (evt.Timeout / time.Second / 2), not
+	// real nanosecond-based duration - time.Duration(30), never 30 *
+	// time.Second, or a test built on this stub would not actually exercise
+	// the shape production sends.
+	return domainApp.LoginResponse{ImagePath: "/nonexistent/qr.png", Code: "QRDATA", Duration: time.Duration(30)}, nil
 }
 func (s *stubAppService) LoginWithCode(_ context.Context, deviceID string, phone string) (string, error) {
 	s.loginDeviceID = deviceID
@@ -63,6 +68,20 @@ func TestHandleAppDispatch(t *testing.T) {
 		res, err := h.handleApp(deviceCtx(), callReq(map[string]any{"action": "login_qr"}))
 		require.NoError(t, err)
 		assert.False(t, res.IsError) // falls back to structured result without image
+	})
+
+	// Regression: resp.Duration is a plain count of seconds despite its
+	// time.Duration type (see stubAppService.Login's own comment).
+	// Calling .Seconds() on it, as this used to, divided that small integer
+	// by 1e9 a second time and always reported expires_in: 0.
+	t.Run("login_qr reports the real expiry, not zero", func(t *testing.T) {
+		svc := &stubAppService{}
+		h := InitMcpApp(svc, newTestUploadStore(t), &stubResolver{})
+		res, err := h.handleApp(deviceCtx(), callReq(map[string]any{"action": "login_qr"}))
+		require.NoError(t, err)
+		structured, ok := res.StructuredContent.(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, int64(30), structured["expires_in"])
 	})
 
 	t.Run("login_code", func(t *testing.T) {

@@ -71,12 +71,17 @@ func (h *AppHandler) handleApp(ctx context.Context, request mcpg.CallToolRequest
 		if err != nil {
 			return mcpg.NewToolResultError(err.Error()), nil
 		}
-		fallback := fmt.Sprintf("Scan the QR image to log in (expires in ~%d seconds)", int(resp.Duration.Seconds()))
+		// resp.Duration carries a PLAIN COUNT OF SECONDS despite its
+		// time.Duration type (usecase/app.go: evt.Timeout / time.Second / 2,
+		// doc comment there). .Seconds() divides that already-small integer
+		// by 1e9 a second time, truncating any realistic window to 0.
+		expiresIn := int64(resp.Duration)
+		fallback := fmt.Sprintf("Scan the QR image to log in (expires in ~%d seconds)", expiresIn)
 		structured := map[string]any{
 			"device_id":     deviceID,
 			"qr_image_path": resp.ImagePath,
 			"qr_code":       resp.Code,
-			"expires_in":    int(resp.Duration.Seconds()),
+			"expires_in":    expiresIn,
 		}
 		qrBytes, readErr := os.ReadFile(resp.ImagePath)
 		if readErr != nil {

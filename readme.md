@@ -50,16 +50,16 @@ keys does not accept them.
 A key made for a new account through `/admin/api/users` is named after the key
 that asked for it.
 
-**Unlinking** — removing a number always clears it here. `whatsapp_logged_out`
+**Unlinking**: removing a number always clears it here. `whatsapp_logged_out`
 in the answer (REST and MCP) is true only when WhatsApp confirmed the logout.
 When it is false, the phone may still list this server: log it out in WhatsApp,
 under Settings, Linked devices.
 
-**Preview cards** — `link_preview: true` on `POST /send/message` adds a card for
+**Preview cards**: `link_preview: true` on `POST /send/message` adds a card for
 the first link in the text. The text is not changed, and the message goes out
 without a card if none can be made within 4 seconds.
 
-**Lookups** — when WhatsApp does not answer whether a number uses it, the call
+**Lookups**: when WhatsApp does not answer whether a number uses it, the call
 answers 502 `LOOKUP_FAILED`, never "not on WhatsApp".
 
 In multi-user mode, Basic Auth (including on `/mcp`), the bundled gowa-ui dashboard, `/statics`,

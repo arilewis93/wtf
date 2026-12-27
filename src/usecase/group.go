@@ -338,7 +338,7 @@ func (service serviceGroup) SetGroupPhoto(ctx context.Context, request domainGro
 		// Process the image for WhatsApp group photo requirements
 		logrus.Printf("Processing group photo: %s (size: %d bytes)", request.Photo.Filename, request.Photo.Size)
 
-		processedImageBuffer, err := utils.ProcessGroupPhoto(request.Photo)
+		processedImageBuffer, err := utils.ProcessGroupPhoto(ctx, request.Photo)
 		if err != nil {
 			logrus.Printf("Failed to process group photo: %v", err)
 			return pictureID, err

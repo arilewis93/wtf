@@ -189,9 +189,10 @@ func TestAPhonePhotoIsNotHeldToThePreviewLimit(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, jpeg.Encode(f, image.NewGray(image.Rect(0, 0, 4032, 3024)), nil))
 	require.NoError(t, f.Close())
-	for _, hd := range []bool{false, true} {
-		img, err := openImageForSend(path, hd)
+	useSendFolder(t)
+	for hd, width := range map[bool]int{false: 4032, true: 2560} {
+		made, err := prepareImageFiles(t.Context(), path, "photo.jpg", false, hd)
 		require.NoError(t, err)
-		require.Equal(t, 4032, img.Bounds().Dx())
+		require.Equal(t, width, pictureSize(t, made.image).X)
 	}
 }

@@ -293,7 +293,7 @@ func fetchMetadata(ctx context.Context, client *http.Client, urlStr string, maxR
 							logrus.Warnf("Downloaded image exceeds max size: %d > %d", len(imageData), maxImageSize)
 						} else {
 							// Validate image by decoding it
-							if err := withPreviewSlot(ctx, func() error { return readPreviewPicture(imageData, &meta) }); err != nil {
+							if err := withPreviewSlot(ctx, func() error { return readPreviewPicture(ctx, imageData, &meta) }); err != nil {
 								logrus.Warnf("Failed to prepare link preview thumbnail: %v", err)
 							}
 						}
@@ -350,18 +350,23 @@ func readPreviewPage(page []byte, meta *Metadata) error {
 	return nil
 }
 
-func readPreviewPicture(data []byte, meta *Metadata) error {
-	img, err := decodePreviewImage(data)
+func readPreviewPicture(ctx context.Context, data []byte, meta *Metadata) error {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		return err
 	}
-	imageThumb, jpegThumb, width, height, err := buildLinkPreviewThumbnails(img)
-	if err != nil {
-		return err
+	if int64(cfg.Width)*int64(cfg.Height) > previewImageMaxPixels {
+		return fmt.Errorf("image is too large to open: %dx%d", cfg.Width, cfg.Height)
 	}
-	meta.ImageThumb, meta.JPEGThumb = imageThumb, jpegThumb
-	meta.Width, meta.Height = &width, &height
-	return nil
+	return OpenPicture(ctx, data, PicturePlan{Fit: linkPreviewMaxImageDimension}, func(img image.Image) error {
+		imageThumb, jpegThumb, width, height, err := buildLinkPreviewThumbnails(img)
+		if err != nil {
+			return err
+		}
+		meta.ImageThumb, meta.JPEGThumb = imageThumb, jpegThumb
+		meta.Width, meta.Height = &width, &height
+		return nil
+	})
 }
 
 const (
@@ -384,18 +389,6 @@ func withPreviewSlot(ctx context.Context, open func() error) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-}
-
-func decodePreviewImage(data []byte) (image.Image, error) {
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil {
-		return nil, err
-	}
-	if int64(cfg.Width)*int64(cfg.Height) > previewImageMaxPixels {
-		return nil, fmt.Errorf("image is too large to open: %dx%d", cfg.Width, cfg.Height)
-	}
-	img, _, err := image.Decode(bytes.NewReader(data))
-	return img, err
 }
 
 // ContainsMention is checking if message contains mention, then return only mention without @

@@ -69,7 +69,7 @@ func TestLinkPreviewAsksOnceAndStopsWhenTold(t *testing.T) {
 }
 
 func TestDecodeRefusesAnImageTooLargeToOpen(t *testing.T) {
-	_, err := decodePreviewImage([]byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\xea\x60\x00\x00\xea\x60\x08\x02\x00\x00\x00\x0f\xb0\xe2\x15"))
+	err := readPreviewPicture(t.Context(), []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\xea\x60\x00\x00\xea\x60\x08\x02\x00\x00\x00\x0f\xb0\xe2\x15"), &Metadata{})
 	require.ErrorContains(t, err, "too large")
 }
 

@@ -2,6 +2,7 @@ package utils
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"image"
 	"image/jpeg"
@@ -23,7 +24,7 @@ const (
 // - Crops to 1:1 aspect ratio (square)
 // - Resizes to fit within MaxGroupPhotoDimension
 // - Compresses to stay under MaxGroupPhotoSize
-func ProcessGroupPhoto(file *multipart.FileHeader) (*bytes.Buffer, error) {
+func ProcessGroupPhoto(ctx context.Context, file *multipart.FileHeader) (*bytes.Buffer, error) {
 	// Open the uploaded file
 	src, err := file.Open()
 	if err != nil {
@@ -31,30 +32,35 @@ func ProcessGroupPhoto(file *multipart.FileHeader) (*bytes.Buffer, error) {
 	}
 	defer src.Close()
 
-	// Decode the image
-	img, format, err := image.Decode(src)
+	data, err := io.ReadAll(src)
 	if err != nil {
-		return nil, fmt.Errorf("failed to decode image: %w", err)
+		return nil, fmt.Errorf("failed to read uploaded file: %w", err)
 	}
 
 	// Handle different input formats
-	switch format {
-	case "jpeg", "png", "webp":
-		// Supported formats
-	default:
+	switch _, format, err := image.DecodeConfig(bytes.NewReader(data)); {
+	case err != nil:
+		return nil, fmt.Errorf("failed to decode image: %w", err)
+	case format != "jpeg" && format != "png" && format != "webp":
 		return nil, fmt.Errorf("unsupported image format: %s (only JPEG, PNG, and WebP are supported)", format)
 	}
 
-	// Crop to 1:1 aspect ratio (square)
-	img = cropToSquare(img)
+	var photo *bytes.Buffer
+	plan := PicturePlan{Square: true, Widths: []int{MaxGroupPhotoDimension}}
+	err = OpenPicture(ctx, data, plan, func(img image.Image) (err error) {
+		// Crop to 1:1 aspect ratio (square)
+		img = cropToSquare(img)
 
-	// Resize if too large
-	if img.Bounds().Dx() > MaxGroupPhotoDimension || img.Bounds().Dy() > MaxGroupPhotoDimension {
-		img = imaging.Resize(img, MaxGroupPhotoDimension, MaxGroupPhotoDimension, imaging.Lanczos)
-	}
+		// Resize if too large
+		if img.Bounds().Dx() > MaxGroupPhotoDimension || img.Bounds().Dy() > MaxGroupPhotoDimension {
+			img = imaging.Resize(img, MaxGroupPhotoDimension, MaxGroupPhotoDimension, imaging.Lanczos)
+		}
 
-	// Convert to JPEG with compression
-	return compressToJPEG(img, GroupPhotoQuality)
+		// Convert to JPEG with compression
+		photo, err = compressToJPEG(img, GroupPhotoQuality)
+		return err
+	})
+	return photo, err
 }
 
 // cropToSquare crops an image to a 1:1 aspect ratio, keeping the center

@@ -62,10 +62,6 @@ func prepareImageForSend(src image.Image, compress, hd bool) (image.Image, bool)
 	return src, false
 }
 
-func openImageForSend(imagePath string, hd bool) (image.Image, error) {
-	return imaging.Open(imagePath, imaging.AutoOrientation(hd))
-}
-
 func saveProcessedImage(src image.Image, directory, imageName string, hd bool) (string, error) {
 	prefix := "new-"
 	var saveOptions []imaging.EncodeOption
@@ -420,35 +416,26 @@ func (service serviceSend) SendImage(ctx context.Context, request domainSend.Ima
 		}
 
 		// Check if the downloaded image is WebP and convert to PNG if needed
-		mimeType := http.DetectContentType(imageData)
-		if mimeType == "image/webp" {
-			// Convert WebP to PNG
-			webpImage, err := imaging.Decode(bytes.NewReader(imageData))
-			if err != nil {
-				return response, pkgError.InternalServerError(fmt.Sprintf("failed to decode WebP image %v", err))
-			}
-
+		isWebP := http.DetectContentType(imageData) == "image/webp"
+		if isWebP {
 			// Change file extension to PNG
 			if strings.HasSuffix(strings.ToLower(fileName), ".webp") {
 				fileName = fileName[:len(fileName)-5] + ".png"
 			} else {
 				fileName = fileName + ".png"
 			}
-
-			// Convert to PNG format
-			var pngBuffer bytes.Buffer
-			err = imaging.Encode(&pngBuffer, webpImage, imaging.PNG)
-			if err != nil {
-				return response, pkgError.InternalServerError(fmt.Sprintf("failed to convert WebP to PNG %v", err))
-			}
-			imageData = pngBuffer.Bytes()
 		}
 
 		imageName = generateUUID + fileName
 		oriImagePath = fmt.Sprintf("%s/%s", config.PathSendItems, imageName)
-		err = os.WriteFile(oriImagePath, imageData, 0644)
+		if isWebP {
+			err = saveWebPAsPNG(ctx, imageData, oriImagePath)
+		} else {
+			err = os.WriteFile(oriImagePath, imageData, 0644)
+		}
 		if err != nil {
-			return response, pkgError.InternalServerError(fmt.Sprintf("failed to save downloaded image %v", err))
+			_ = utils.RemoveFile(0, oriImagePath)
+			return response, pictureError(err, fmt.Sprintf("failed to save downloaded image %v", err))
 		}
 	} else if request.Image != nil {
 		// Save image to server
@@ -462,30 +449,13 @@ func (service serviceSend) SendImage(ctx context.Context, request domainSend.Ima
 	deletedItems = append(deletedItems, oriImagePath)
 
 	/* Generate thumbnail with smalled image size */
-	srcImage, err := openImageForSend(oriImagePath, request.HD)
+	made, err := prepareImageFiles(ctx, oriImagePath, imageName, request.Compress, request.HD)
+	deletedItems = append(deletedItems, made.files...)
 	if err != nil {
-		return response, pkgError.InternalServerError(fmt.Sprintf("Failed to open image file '%s' for thumbnail generation: %v. Possible causes: file not found, unsupported format, or permission denied.", oriImagePath, err))
+		_ = utils.RemoveFile(0, deletedItems...)
+		return response, err
 	}
-
-	// Resize Thumbnail
-	resizedImage := imaging.Resize(srcImage, 100, 0, imaging.Lanczos)
-	imageThumbnail = fmt.Sprintf("%s/thumbnails-%s", config.PathSendItems, imageName)
-	if err = imaging.Save(resizedImage, imageThumbnail); err != nil {
-		return response, pkgError.InternalServerError(fmt.Sprintf("failed to save thumbnail %v", err))
-	}
-	deletedItems = append(deletedItems, imageThumbnail)
-
-	preparedImage, processed := prepareImageForSend(srcImage, request.Compress, request.HD)
-	if processed {
-		processedImagePath, saveErr := saveProcessedImage(preparedImage, config.PathSendItems, imageName, request.HD)
-		if saveErr != nil {
-			return response, pkgError.InternalServerError(fmt.Sprintf("failed to save processed image %v", saveErr))
-		}
-		deletedItems = append(deletedItems, processedImagePath)
-		imagePath = processedImagePath
-	} else {
-		imagePath = oriImagePath
-	}
+	imagePath, imageThumbnail = made.image, made.thumbnail
 
 	// Send to WA server
 	dataWaCaption := request.Caption
@@ -599,7 +569,7 @@ func (service serviceSend) SendFile(ctx context.Context, request domainSend.File
 	fileMimeType := resolveDocumentMIME(fileName, fileBytes)
 
 	// Generate thumbnail for document preview (best-effort, non-fatal on failure)
-	thumbnailBytes := generateDocumentThumbnail(fileBytes, fileName, fileMimeType)
+	thumbnailBytes := generateDocumentThumbnail(ctx, fileBytes, fileName, fileMimeType)
 
 	// Send to WA server
 	uploadedFile, err := service.uploadMedia(ctx, client, whatsmeow.MediaDocument, fileBytes, dataWaRecipient)
@@ -663,15 +633,15 @@ func (service serviceSend) SendFile(ctx context.Context, request domainSend.File
 // generateDocumentThumbnail creates a JPEG thumbnail for document preview in WhatsApp.
 // Supports PDF (via ImageMagick convert or pdftoppm) and image files sent as documents.
 // Returns nil if thumbnail generation fails (non-fatal).
-func generateDocumentThumbnail(fileBytes []byte, fileName string, mimeType string) []byte {
+func generateDocumentThumbnail(ctx context.Context, fileBytes []byte, fileName string, mimeType string) []byte {
 	generateUUID := fiberUtils.UUIDv4()
 	ext := strings.ToLower(filepath.Ext(fileName))
 
 	switch {
 	case mimeType == "application/pdf" || ext == ".pdf":
-		return generatePDFThumbnail(fileBytes, generateUUID)
+		return generatePDFThumbnail(ctx, fileBytes, generateUUID)
 	case strings.HasPrefix(mimeType, "image/"):
-		return generateImageDocThumbnail(fileBytes, fileName, generateUUID)
+		return generateImageDocThumbnail(ctx, fileBytes, fileName, generateUUID)
 	default:
 		return nil
 	}
@@ -679,7 +649,7 @@ func generateDocumentThumbnail(fileBytes []byte, fileName string, mimeType strin
 
 // generatePDFThumbnail renders the first page of a PDF as a JPEG thumbnail.
 // Tries pdftoppm first (from poppler-utils), falls back to ImageMagick convert.
-func generatePDFThumbnail(pdfBytes []byte, uuid string) []byte {
+func generatePDFThumbnail(ctx context.Context, pdfBytes []byte, uuid string) []byte {
 	tempPDF := fmt.Sprintf("%s/thumb_%s.pdf", config.PathSendItems, uuid)
 	tempPNG := fmt.Sprintf("%s/thumb_%s.png", config.PathSendItems, uuid)
 	thumbPath := fmt.Sprintf("%s/thumb_%s_thumb.jpg", config.PathSendItems, uuid)
@@ -700,7 +670,8 @@ func generatePDFThumbnail(pdfBytes []byte, uuid string) []byte {
 	pdftoppmOut := fmt.Sprintf("%s/thumb_%s", config.PathSendItems, uuid)
 	cmdCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cmd := mediaCommand(cmdCtx, "pdftoppm", "-png", "-f", "1", "-l", "1", "-r", "150", "-singlefile", tempPDF, pdftoppmOut)
+	// A page may claim any size, and it is drawn whole: hence no fixed resolution.
+	cmd := mediaCommand(cmdCtx, "pdftoppm", "-png", "-f", "1", "-l", "1", "-scale-to", "1000", "-singlefile", tempPDF, pdftoppmOut)
 	if err := cmd.Run(); err == nil {
 		// pdftoppm with -singlefile outputs to {prefix}.png
 		actualOut := pdftoppmOut + ".png"
@@ -719,12 +690,7 @@ func generatePDFThumbnail(pdfBytes []byte, uuid string) []byte {
 	}
 
 	// Resize to thumbnail
-	srcImage, err := imaging.Open(tempPNG)
-	if err != nil {
-		return nil
-	}
-	resized := imaging.Resize(srcImage, 100, 0, imaging.Lanczos)
-	if err = imaging.Save(resized, thumbPath); err != nil {
+	if err := savePictureThumbnail(ctx, tempPNG, thumbPath); err != nil {
 		return nil
 	}
 
@@ -736,7 +702,7 @@ func generatePDFThumbnail(pdfBytes []byte, uuid string) []byte {
 }
 
 // generateImageDocThumbnail creates a thumbnail for image files sent as documents.
-func generateImageDocThumbnail(imageBytes []byte, fileName string, uuid string) []byte {
+func generateImageDocThumbnail(ctx context.Context, imageBytes []byte, fileName string, uuid string) []byte {
 	safeFileName := filepath.Base(fileName)
 	tempPath := fmt.Sprintf("%s/docimg_%s_%s", config.PathSendItems, uuid, safeFileName)
 	thumbPath := fmt.Sprintf("%s/docimg_%s_thumb.jpg", config.PathSendItems, uuid)
@@ -749,13 +715,7 @@ func generateImageDocThumbnail(imageBytes []byte, fileName string, uuid string) 
 		return nil
 	}
 
-	srcImage, err := imaging.Open(tempPath)
-	if err != nil {
-		return nil
-	}
-
-	resized := imaging.Resize(srcImage, 100, 0, imaging.Lanczos)
-	if err = imaging.Save(resized, thumbPath); err != nil {
+	if err := savePictureThumbnail(ctx, tempPath, thumbPath); err != nil {
 		return nil
 	}
 
@@ -1011,18 +971,12 @@ func (service serviceSend) SendVideo(ctx context.Context, request domainSend.Vid
 	}
 
 	// Resize Thumbnail
-	srcImage, err := imaging.Open(thumbnailVideoPath)
-	if err != nil {
-		return response, pkgError.InternalServerError(fmt.Sprintf("Failed to open generated video thumbnail image '%s': %v. Possible causes: file not found, unsupported format, or permission denied.", thumbnailVideoPath, err))
-	}
-	resizedImage := imaging.Resize(srcImage, 100, 0, imaging.Lanczos)
 	thumbnailResizeVideoPath := fmt.Sprintf("%s/thumbnails-%s", config.PathSendItems, generateUUID+".png")
-	if err = imaging.Save(resizedImage, thumbnailResizeVideoPath); err != nil {
-		return response, pkgError.InternalServerError(fmt.Sprintf("failed to save thumbnail %v", err))
-	}
-
 	deletedItems = append(deletedItems, thumbnailVideoPath)
 	deletedItems = append(deletedItems, thumbnailResizeVideoPath)
+	if err = savePictureThumbnail(ctx, thumbnailVideoPath, thumbnailResizeVideoPath); err != nil {
+		return response, pictureError(err, fmt.Sprintf("failed to make the video thumbnail '%s': %v", thumbnailVideoPath, err))
+	}
 	videoThumbnail = thumbnailResizeVideoPath
 
 	transcodedVideoPath := fmt.Sprintf("%s/%s.mp4", config.PathSendItems, generateUUID)
@@ -1869,76 +1823,6 @@ func (service serviceSend) SendSticker(ctx context.Context, request domainSend.S
 		return response, nil
 	}
 
-	// Convert image to WebP format for sticker (512x512 max size)
-	srcImage, err := imaging.Open(stickerPath)
-	if err != nil {
-		// Fallback for animated WebP (imaging.Open doesn't support animated WebP)
-		logrus.Warnf("imaging.Open failed for %s: %v. Trying animated WebP fallback...", stickerPath, err)
-
-		fallbackPngPath := filepath.Join(absBaseDir, fmt.Sprintf("fallback_%s.png", fiberUtils.UUIDv4()))
-		deletedItems = append(deletedItems, fallbackPngPath)
-
-		convertCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-
-		// Check if context was already cancelled before starting conversion
-		if convertCtx.Err() != nil {
-			return response, pkgError.InternalServerError("request cancelled during sticker processing")
-		}
-
-		conversionSuccess := false
-
-		// Try webpmux + dwebp for animated WebP (extract first frame)
-		if _, lookErr := exec.LookPath("webpmux"); lookErr == nil {
-			if _, lookErr := exec.LookPath("dwebp"); lookErr == nil {
-				logrus.Info("Trying webpmux to extract first frame from animated WebP...")
-				extractedFramePath := filepath.Join(absBaseDir, fmt.Sprintf("frame_%s.webp", fiberUtils.UUIDv4()))
-				deletedItems = append(deletedItems, extractedFramePath)
-
-				cmdWebpmux := mediaCommand(convertCtx, "webpmux", "-get", "frame", "1", stickerPath, "-o", extractedFramePath)
-				var stderrWebpmux bytes.Buffer
-				cmdWebpmux.Stderr = &stderrWebpmux
-				if errWebpmux := cmdWebpmux.Run(); errWebpmux == nil {
-					// Now decode the extracted frame with dwebp
-					cmdDwebp := mediaCommand(convertCtx, "dwebp", extractedFramePath, "-o", fallbackPngPath)
-					var stderrDwebp bytes.Buffer
-					cmdDwebp.Stderr = &stderrDwebp
-					if errDwebp := cmdDwebp.Run(); errDwebp == nil {
-						conversionSuccess = true
-						logrus.Info("webpmux + dwebp conversion successful for animated WebP")
-					} else {
-						logrus.Errorf("dwebp failed on extracted frame: %v, stderr: %s", errDwebp, stderrDwebp.String())
-					}
-				} else {
-					logrus.Errorf("webpmux frame extraction failed: %v, stderr: %s", errWebpmux, stderrWebpmux.String())
-				}
-			}
-		}
-
-		if !conversionSuccess {
-			return response, pkgError.InternalServerError(fmt.Sprintf("failed to open image for sticker conversion: %v (animated WebP requires webpmux and dwebp tools)", err))
-		}
-
-		srcImage, err = imaging.Open(fallbackPngPath)
-		if err != nil {
-			return response, pkgError.InternalServerError(fmt.Sprintf("failed to open fallback PNG image: %v", err))
-		}
-		logrus.Info("Fallback conversion successful")
-	}
-
-	// Resize image to max 512x512 maintaining aspect ratio
-	bounds := srcImage.Bounds()
-	width := bounds.Dx()
-	height := bounds.Dy()
-
-	if width > 512 || height > 512 {
-		if width > height {
-			srcImage = imaging.Resize(srcImage, 512, 0, imaging.Lanczos)
-		} else {
-			srcImage = imaging.Resize(srcImage, 0, 512, imaging.Lanczos)
-		}
-	}
-
 	// Convert to WebP using external command (ffmpeg or cwebp)
 	webpPath := filepath.Join(absBaseDir, fmt.Sprintf("sticker_%s.webp", fiberUtils.UUIDv4()))
 	deletedItems = append(deletedItems, webpPath)
@@ -1947,9 +1831,9 @@ func (service serviceSend) SendSticker(ctx context.Context, request domainSend.S
 	pngPath := filepath.Join(absBaseDir, fmt.Sprintf("temp_%s.png", fiberUtils.UUIDv4()))
 	deletedItems = append(deletedItems, pngPath)
 
-	err = imaging.Save(srcImage, pngPath)
+	size, err := saveStickerPNG(ctx, stickerPath, pngPath)
 	if err != nil {
-		return response, pkgError.InternalServerError(fmt.Sprintf("failed to save temporary PNG: %v", err))
+		return response, err
 	}
 
 	// Try to use ffmpeg first (most common), then cwebp
@@ -2000,8 +1884,8 @@ func (service serviceSend) SendSticker(ctx context.Context, request domainSend.S
 			FileSHA256:    stickerUploaded.FileSHA256,
 			FileEncSHA256: stickerUploaded.FileEncSHA256,
 			MediaKey:      stickerUploaded.MediaKey,
-			Width:         proto.Uint32(uint32(srcImage.Bounds().Dx())),
-			Height:        proto.Uint32(uint32(srcImage.Bounds().Dy())),
+			Width:         proto.Uint32(uint32(size.X)),
+			Height:        proto.Uint32(uint32(size.Y)),
 			IsAnimated:    proto.Bool(false),
 		},
 	}

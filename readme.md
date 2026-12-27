@@ -40,10 +40,13 @@ owner-checked, from `/files/<device id>/…` with the same key or session.
 `DELETE /api-keys/current` revokes the key that calls it.
 
 A key can be made for **one number** instead, to give to another app: choose the
-number under "What it can do". It can send from that number (not schedule), read
-that number's status, look up whether a number is on WhatsApp, and revoke
-itself. Everything else answers 403 `KEY_SCOPE_REFUSED`, any other number 404,
-and it never has its owner's admin rights. It stops working when the number is
+number under "What it can do". It can send texts, links and pictures from that
+number (`POST /send/message`, `/send/link`, `/send/image`) to a plain phone
+number, read that number's status, look up whether a number is on WhatsApp, and
+revoke itself. Everything else answers 403 `KEY_SCOPE_REFUSED`: other kinds of
+message, groups, status, channels, mentions, quoting a message and scheduling
+among them. Any other of your numbers answers 404, a body of text over 512 KB
+413 `BODY_TOO_LARGE`, and it never has its owner's admin rights. It stops working when the number is
 removed or the slot is linked to another number. A release from before these
 keys does not accept them.
 
@@ -55,9 +58,26 @@ in the answer (REST and MCP) is true only when WhatsApp confirmed the logout.
 When it is false, the phone may still list this server: log it out in WhatsApp,
 under Settings, Linked devices.
 
+**Waiting for a link**: after a scan, wait until `link` on `GET /devices/:id`
+or its `/status` is `linked`. It is `checking` until the number has been
+accepted, however long that takes, and `refused` with a `link_refusal`
+(`duplicate`: the number is linked to another account) when it was not. `state`
+already says `logged_in` while a link is being checked.
+
+**While starting**: if the saved numbers could not be loaded, a call about one
+that is missing answers 503 `DEVICES_LOADING`, not 404, and `/health` answers
+503 as well.
+
 **Preview cards**: `link_preview: true` on `POST /send/message` adds a card for
 the first link in the text. The text is not changed, and the message goes out
-without a card if none can be made within 4 seconds.
+without a card if none can be made within 4 seconds, if the text is over 64 KB
+or the link over 2048 characters. A page's picture is left out of a card, here
+and on `/send/link`, when it is over 5 megapixels. Pictures you send are not
+held to that.
+
+**Media tools**: ffmpeg and the sticker tools open only ordinary media files
+(never a playlist), get 30 seconds to read a file and 2 minutes to convert one,
+and are stopped after that.
 
 **Lookups**: when WhatsApp does not answer whether a number uses it, the call
 answers 502 `LOOKUP_FAILED`, never "not on WhatsApp".
@@ -99,7 +119,9 @@ before the phone is linked. Change it later from the number's menu,
 `PUT /devices/:id/send-only` or `wtf_set_send_only`. Turning it on deletes what
 is stored here for that number and asks first (`confirm_delete`); scheduled
 sends still to go stay. Linking a number in a send-only slot deletes what your
-account had stored for it, without asking. Turning it off keeps messages from
+account had stored for it, without asking. Neither deletes messages stored under
+a number that another account has had too: they may be that account's, so they
+stay until retention clears them. Turning it off keeps messages from
 then on. The setting is the number's: every link you have of it shares it. The
 sign-in number cannot be send only. Without multi-user mode the setting works
 too, but media files already downloaded are in one shared folder and are not

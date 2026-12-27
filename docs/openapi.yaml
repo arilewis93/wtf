@@ -416,6 +416,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          description: 'DEVICES_LOADING (WTF): the saved numbers could not be loaded yet. The number is not gone; try again.'
     post:
       operationId: addDevice
       tags:
@@ -511,6 +513,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          description: 'DEVICES_LOADING (WTF): the saved numbers could not be loaded yet. The number is not gone; try again.'
     delete:
       operationId: removeDevice
       tags:
@@ -764,6 +768,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          description: 'DEVICES_LOADING (WTF): the saved numbers could not be loaded yet. The number is not gone; try again.'
 
   /api-keys/current:
     delete:
@@ -4670,11 +4676,23 @@ components:
         Account page. It acts as its owner on their own numbers only. Basic
         Auth is off in multi-user mode. A key made for one number may only call
         GET /devices (its own number), GET /devices/{device_id} and its /status,
-        GET /user/check, POST /send/{message,image,file,video,sticker,contact,link,
-        location,audio,poll} without scheduled_at, and DELETE /api-keys/current.
-        Anything else answers 403 KEY_SCOPE_REFUSED; naming another device in the
-        path, a header, the query or the body answers 404 NOT_FOUND. It needs no
-        X-Device-Id. It stops working (401) when its number is removed or replaced.
+        GET /user/check, POST /send/{message,image,link}, and DELETE
+        /api-keys/current. It sends only to a phone number (digits, or
+        digits@s.whatsapp.net), and only with these fields: phone, message, caption,
+        link, link_preview, image, image_url, view_once, compress, hd, duration,
+        is_forwarded, device_id. Anything else answers 403 KEY_SCOPE_REFUSED,
+        reply_message_id, mentions and scheduled_at included; an @number in the text
+        mentions nobody. Naming another device in the path, a header, the query or
+        the body answers 404 NOT_FOUND. It needs no X-Device-Id. A JSON or form body
+        over 512 KB answers 413 BODY_TOO_LARGE, and one that cannot be read, or is
+        nested over 32 levels deep, 400 BAD_REQUEST. A 5xx tells it what to do, not
+        what went wrong. It stops working (401) when its number is removed or replaced.
+
+        Every refusal is JSON with a code. 401: UNAUTHENTICATED (no key),
+        INVALID_API_KEY (unknown, revoked or ended). 403: KEY_SCOPE_REFUSED. 404:
+        NOT_FOUND, or DEVICE_NOT_FOUND for a device named on a send or lookup with an
+        ordinary key. 405: METHOD_NOT_ALLOWED. 503: DEVICES_LOADING (the server could
+        not load its numbers yet; the number is not gone, try again).
   schemas:
     ChatwootDeviceConfig:
       type: object
@@ -5439,6 +5457,25 @@ components:
               type: boolean
               description: WTF. The number sends but keeps nothing. Always present.
               example: false
+            link:
+              type: string
+              enum: [unlinked, checking, linked, refused]
+              description: >-
+                WTF. Whether the number in this slot may be used. After a scan wait for
+                linked: it is checking until the number has been accepted, while state may
+                already say logged_in. A refused link is logged out. Always present.
+              example: linked
+            link_refusal:
+              type: string
+              enum: [duplicate, unreadable, send_only]
+              description: >-
+                WTF. Only with link refused. duplicate: the number is linked to another
+                account. unreadable: the number could not be confirmed. send_only: it is the
+                sign-in number, which cannot be send only.
+            link_refused_at:
+              type: string
+              format: date-time
+              description: WTF. Only with link refused.
     DeviceLoginResponse:
       type: object
       properties:
@@ -5511,6 +5548,25 @@ components:
           type: boolean
           description: WTF. The number sends but keeps nothing. Always present.
           example: false
+        link:
+          type: string
+          enum: [unlinked, checking, linked, refused]
+          description: >-
+            WTF. Whether the number in this slot may be used. After a scan wait for
+            linked: it is checking until the number has been accepted, while state may
+            already say logged_in. A refused link is logged out. Always present.
+          example: linked
+        link_refusal:
+          type: string
+          enum: [duplicate, unreadable, send_only]
+          description: >-
+            WTF. Only with link refused. duplicate: the number is linked to another
+            account. unreadable: the number could not be confirmed. send_only: it is the
+            sign-in number, which cannot be send only.
+        link_refused_at:
+          type: string
+          format: date-time
+          description: WTF. Only with link refused.
 
     LoginWithCodeResponse:
       type: object

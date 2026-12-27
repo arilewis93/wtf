@@ -507,6 +507,9 @@ func TestEveryRefusalOnTheKeysRoutesCarriesACode(t *testing.T) {
 		{"POST", "/send/message"}, {"POST", "/send/image"}, {"POST", "/send/link"}, {"DELETE", "/api-keys/current"}}
 	check := func(status int, code, key, method, path string, headers ...string) {
 		t.Helper()
+		if !strings.Contains(strings.Join(headers, " "), "Accept") {
+			headers = append(headers, "Accept", "*/*") // as curl and most programs send
+		}
 		got, body := x.do(key, method, path, "", "", headers...)
 		require.Equal(t, status, got, "%s %s: %v", method, path, body)
 		require.Equal(t, code, body["code"], "%s %s", method, path)
@@ -531,6 +534,8 @@ func TestEveryRefusalOnTheKeysRoutesCarriesACode(t *testing.T) {
 	}
 	check(404, "NOT_FOUND", x.key, "POST", "/send/message", "X-Device-Id", "d_none")
 	check(404, "DEVICE_NOT_FOUND", x.full, "POST", "/send/message", "X-Device-Id", "d_none")
+	check(401, "UNAUTHENTICATED", "", "GET", "/api-keys/current")
+	check(405, "METHOD_NOT_ALLOWED", x.full, "GET", "/api-keys/current", "X-Device-Id", "d_alice")
 	// A program that names a path wrong still gets no web page.
 	check(404, "NOT_FOUND", x.full, "GET", "/device/d_alice", "X-Device-Id", "d_alice")
 }

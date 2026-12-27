@@ -369,6 +369,20 @@ func TestAStartRefusesADuplicateThatWasNeverChecked(t *testing.T) {
 	}
 }
 
+// An accepted link stays even if the other one looks older.
+func TestAStartKeepsTheAcceptedLink(t *testing.T) {
+	b := newLinkBench(t)
+	bens, anns := b.slot(t, b.ben, true), b.slot(t, b.ann, false)
+	b.device = 40
+	require.True(t, b.link(t, anns, linkPhone))
+	require.Eventually(t, func() bool { return b.accepted(t, anns) }, 3*time.Second, 10*time.Millisecond)
+	b.device = 3
+	b.scan(t, bens, linkPhone)
+	b.restart(t)
+	require.Equal(t, domainDevice.LinkLinked, b.state(t, b.ann, anns).Link)
+	require.Equal(t, domainDevice.LinkRefused, b.state(t, b.ben, bens).Link)
+}
+
 // The older link stays, whichever slot comes first and whoever has two.
 func TestAStartKeepsEveryLinkOfTheOwner(t *testing.T) {
 	b := newLinkBench(t)
@@ -440,4 +454,40 @@ func TestARefusedScanDoesNotCountAsHavingHadTheNumber(t *testing.T) {
 	_, had, err := b.rt.Store.OthersSlots(context.Background(), b.ann.ID, linkPhone)
 	require.NoError(t, err)
 	require.False(t, had)
+}
+
+// The first start of this release knows of no accepted link. The slot that has
+// been in use with the number keeps it, whatever its device number.
+func TestTheFirstStartKeepsTheSlotThatWasInUse(t *testing.T) {
+	b := newLinkBench(t)
+	bens, anns := b.slot(t, b.ben, true), b.slot(t, b.ann, false)
+	b.device = 40
+	require.True(t, b.link(t, anns, linkPhone))
+	require.Eventually(t, func() bool { return b.accepted(t, anns) }, 3*time.Second, 10*time.Millisecond)
+	require.NoError(t, b.rt.Store.AcceptLink(context.Background(), anns, ""))
+	b.device = 3
+	b.scan(t, bens, linkPhone)
+	b.restart(t)
+	require.Equal(t, domainDevice.LinkLinked, b.state(t, b.ann, anns).Link)
+	require.Equal(t, domainDevice.LinkRefused, b.state(t, b.ben, bens).Link)
+}
+
+func (b *linkBench) accepted(t *testing.T, id string) bool {
+	t.Helper()
+	sl, err := b.rt.Store.SlotOf(context.Background(), id)
+	require.NoError(t, err)
+	return sl.AcceptedJID != ""
+}
+
+// Nor does a start log anybody out over a setting: least of all the number
+// everyone signs in with.
+func TestAStartNeverLogsOutTheSigninNumber(t *testing.T) {
+	b := newLinkBench(t)
+	signin := b.slot(t, b.ann, true)
+	require.True(t, b.link(t, signin, linkPhone))
+	require.Eventually(t, func() bool { return b.accepted(t, signin) }, 3*time.Second, 10*time.Millisecond)
+	require.NoError(t, b.rt.Store.SetSetting(context.Background(), store.SettingServiceDeviceID, signin, b.ann.ID))
+	require.NoError(t, b.rt.Store.AcceptLink(context.Background(), signin, ""))
+	b.restart(t)
+	require.Equal(t, linkPhone+"@s.whatsapp.net", b.state(t, b.ann, signin).JID)
 }

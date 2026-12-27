@@ -37,12 +37,13 @@ func (s *ScopedDevices) setLink(d *domainDevice.Device, sl store.Slot) {
 // settled (SettleLink) and accepted.
 //
 // Of two accounts' links the accepted one stays. Releases before AcceptLink
-// recorded none; then the older link stays, which is the one with the lower
-// device number: WhatsApp counts them up.
+// recorded none; then the slot that has been in use with the number stays, and
+// failing that the older link, which is the one with the lower device number:
+// WhatsApp counts them up.
 func (s *ScopedDevices) CheckLinks(ctx context.Context, src PairSource) error {
 	type link struct {
 		id, jid, owner string
-		accepted       bool
+		claim          int // 2: accepted; 1: in use with this number before; 0: neither
 		device         uint16
 	}
 	var errs []error
@@ -61,17 +62,18 @@ func (s *ScopedDevices) CheckLinks(ctx context.Context, src PairSource) error {
 			// Who has which number is not known, so nothing is copied.
 			return fmt.Errorf("checking the link of %s: %w", d.ID, err)
 		}
-		byNumber[jid.User] = append(byNumber[jid.User], link{id: d.ID, jid: jid.String(), owner: owner,
-			accepted: jid.String() == sl.AcceptedJID, device: jid.Device})
+		claim := 0
+		if jid.String() == sl.AcceptedJID {
+			claim = 2
+		} else if sl.LastPhone == jid.User {
+			claim = 1
+		}
+		byNumber[jid.User] = append(byNumber[jid.User], link{id: d.ID, jid: jid.String(), owner: owner, claim: claim, device: jid.Device})
 	}
 	for _, links := range byNumber {
 		keep := links[0]
 		for _, l := range links[1:] {
-			if l.accepted != keep.accepted {
-				if l.accepted {
-					keep = l
-				}
-			} else if l.device < keep.device {
+			if l.claim > keep.claim || l.claim == keep.claim && l.device < keep.device {
 				keep = l
 			}
 		}
@@ -92,14 +94,10 @@ func (s *ScopedDevices) CheckLinks(ctx context.Context, src PairSource) error {
 				continue
 			}
 			err := s.SettleLink(ctx, l.id, true)
-			var refusal pkgError.SendOnlyError
-			switch {
-			case err == nil:
+			if err == nil {
 				err = s.st.AcceptLink(ctx, l.id, l.jid)
-			case !l.accepted && errors.As(err, &refusal):
-				err = errors.Join(err, s.RefuseSetting(ctx, src, l.id, err))
 			}
-			if err != nil {
+			if err != nil { // reported only: a start logs nobody out over a setting
 				errs = append(errs, fmt.Errorf("%s: %w", l.id, err))
 			}
 		}

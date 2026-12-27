@@ -700,7 +700,7 @@ func generatePDFThumbnail(pdfBytes []byte, uuid string) []byte {
 	pdftoppmOut := fmt.Sprintf("%s/thumb_%s", config.PathSendItems, uuid)
 	cmdCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(cmdCtx, "pdftoppm", "-png", "-f", "1", "-l", "1", "-r", "150", "-singlefile", tempPDF, pdftoppmOut)
+	cmd := mediaCommand(cmdCtx, "pdftoppm", "-png", "-f", "1", "-l", "1", "-r", "150", "-singlefile", tempPDF, pdftoppmOut)
 	if err := cmd.Run(); err == nil {
 		// pdftoppm with -singlefile outputs to {prefix}.png
 		actualOut := pdftoppmOut + ".png"
@@ -712,7 +712,7 @@ func generatePDFThumbnail(pdfBytes []byte, uuid string) []byte {
 
 	// Fallback to ImageMagick convert
 	if !pngGenerated {
-		cmd = exec.CommandContext(cmdCtx, "convert", tempPDF+"[0]", "-resize", "300x", "-quality", "85", tempPNG)
+		cmd = mediaCommand(cmdCtx, "convert", tempPDF+"[0]", "-resize", "300x", "-quality", "85", tempPNG)
 		if err := cmd.Run(); err != nil {
 			return nil
 		}
@@ -811,7 +811,9 @@ func runFFProbe(args ...string) ([]byte, error) {
 	if _, err := exec.LookPath("ffprobe"); err != nil {
 		return nil, fmt.Errorf("ffprobe not found: %w", err)
 	}
-	return exec.Command("ffprobe", args...).Output()
+	ctx, cancel := context.WithTimeout(context.Background(), mediaReadWait)
+	defer cancel()
+	return mediaCommand(ctx, "ffprobe", onlyInputs(mediaInputs, args)...).Output()
 }
 
 // runFFMpeg executes ffmpeg with the given arguments and returns the output.
@@ -820,7 +822,9 @@ func runFFMpeg(args ...string) ([]byte, error) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		return nil, fmt.Errorf("ffmpeg not found: %w", err)
 	}
-	return exec.Command("ffmpeg", args...).Output()
+	ctx, cancel := context.WithTimeout(context.Background(), mediaReadWait)
+	defer cancel()
+	return ffmpegCommand(ctx, mediaInputs, args...).Output()
 }
 
 // getAudioDuration returns the duration of an audio file in seconds using ffprobe.
@@ -855,6 +859,7 @@ func generateWaveform(audioPath string) []byte {
 	// -ac 1: mono, -ar 8000: 8kHz sample rate, -f s8: signed 8-bit output
 	output, err := runFFMpeg(
 		"-i", audioPath,
+		"-t", "3600", // WTF: a tiny file can hold days of silence, and this is read into memory
 		"-ac", "1",
 		"-ar", "8000",
 		"-f", "s8",
@@ -1000,8 +1005,7 @@ func (service serviceSend) SendVideo(ctx context.Context, request domainSend.Vid
 
 	// Generate thumbnail using ffmpeg
 	thumbnailVideoPath := fmt.Sprintf("%s/%s", config.PathSendItems, generateUUID+".png")
-	cmdThumbnail := exec.Command("ffmpeg", "-i", oriVideoPath, "-ss", "00:00:01.000", "-vframes", "1", thumbnailVideoPath)
-	err = cmdThumbnail.Run()
+	err = takeVideoThumbnail(ctx, oriVideoPath, thumbnailVideoPath)
 	if err != nil {
 		return response, pkgError.InternalServerError(fmt.Sprintf("failed to create thumbnail %v", err))
 	}
@@ -1024,14 +1028,13 @@ func (service serviceSend) SendVideo(ctx context.Context, request domainSend.Vid
 	transcodedVideoPath := fmt.Sprintf("%s/%s.mp4", config.PathSendItems, generateUUID)
 	transcodeArgs, shouldTranscode := buildVideoTranscodeArgs(oriVideoPath, transcodedVideoPath, request.Compress, request.HD)
 	if shouldTranscode {
-		cmdTranscode := exec.Command("ffmpeg", transcodeArgs...)
-		output, err := cmdTranscode.CombinedOutput()
+		output, err := convertMedia(ctx, transcodeArgs)
 		if err != nil {
 			if request.HD {
-				logrus.Errorf("ffmpeg HD conversion failed: %v, output: %s", err, string(output))
+				logrus.Errorf("ffmpeg HD conversion failed: %v, output: %s", err, output)
 				return response, pkgError.InternalServerError(fmt.Sprintf("failed to convert video to HD: %v", err))
 			}
-			logrus.Errorf("ffmpeg compression failed: %v, output: %s", err, string(output))
+			logrus.Errorf("ffmpeg compression failed: %v, output: %s", err, output)
 			return response, pkgError.InternalServerError(fmt.Sprintf("failed to compress video: %v", err))
 		}
 		videoPath = transcodedVideoPath
@@ -1444,32 +1447,8 @@ func (service serviceSend) SendAudio(ctx context.Context, request domainSend.Aud
 
 			// Convert to OGG Opus using ffmpeg
 			// Opus codec is required for WhatsApp voice notes
-			// -c:a libopus: Use Opus codec
-			// -b:a 64k: Bitrate (64kbps is good quality for voice)
-			// -vbr on: Variable bitrate for better quality
-			// -application voip: Optimize for voice
-			// -ar 48000: Sample rate (Opus requires 48kHz)
-			// -ac 1: Mono (WhatsApp voice notes are mono)
-			convCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-			defer cancel()
-
-			cmdConvert := exec.CommandContext(convCtx, "ffmpeg",
-				"-i", inputPath,
-				"-c:a", "libopus",
-				"-b:a", "64k",
-				"-vbr", "on",
-				"-application", "voip",
-				"-ar", "48000",
-				"-ac", "1",
-				"-y", // Overwrite output if exists
-				outputPath,
-			)
-
-			var stderr bytes.Buffer
-			cmdConvert.Stderr = &stderr
-
-			if err := cmdConvert.Run(); err != nil {
-				logrus.Errorf("ffmpeg PTT conversion failed: %v, stderr: %s", err, stderr.String())
+			if output, err := voiceNote(ctx, inputPath, outputPath); err != nil {
+				logrus.Errorf("ffmpeg PTT conversion failed: %v, stderr: %s", err, output)
 				return response, pkgError.InternalServerError(fmt.Sprintf("failed to convert audio to OGG Opus for PTT: %v", err))
 			}
 
@@ -1916,12 +1895,12 @@ func (service serviceSend) SendSticker(ctx context.Context, request domainSend.S
 				extractedFramePath := filepath.Join(absBaseDir, fmt.Sprintf("frame_%s.webp", fiberUtils.UUIDv4()))
 				deletedItems = append(deletedItems, extractedFramePath)
 
-				cmdWebpmux := exec.CommandContext(convertCtx, "webpmux", "-get", "frame", "1", stickerPath, "-o", extractedFramePath)
+				cmdWebpmux := mediaCommand(convertCtx, "webpmux", "-get", "frame", "1", stickerPath, "-o", extractedFramePath)
 				var stderrWebpmux bytes.Buffer
 				cmdWebpmux.Stderr = &stderrWebpmux
 				if errWebpmux := cmdWebpmux.Run(); errWebpmux == nil {
 					// Now decode the extracted frame with dwebp
-					cmdDwebp := exec.CommandContext(convertCtx, "dwebp", extractedFramePath, "-o", fallbackPngPath)
+					cmdDwebp := mediaCommand(convertCtx, "dwebp", extractedFramePath, "-o", fallbackPngPath)
 					var stderrDwebp bytes.Buffer
 					cmdDwebp.Stderr = &stderrDwebp
 					if errDwebp := cmdDwebp.Run(); errDwebp == nil {
@@ -1983,10 +1962,10 @@ func (service serviceSend) SendSticker(ctx context.Context, request domainSend.S
 	// Check if ffmpeg is available
 	if _, err := exec.LookPath("ffmpeg"); err == nil {
 		// Use ffmpeg to convert to WebP with transparency support, overwrite if exists
-		convertCmd = exec.CommandContext(convCtx, "ffmpeg", buildStickerWebPFFmpegArgs(pngPath, webpPath)...)
+		convertCmd = ffmpegCommand(convCtx, stickerInputs, buildStickerWebPFFmpegArgs(pngPath, webpPath)...)
 	} else if _, err := exec.LookPath("cwebp"); err == nil {
 		// Use cwebp as fallback
-		convertCmd = exec.CommandContext(convCtx, "cwebp", "-q", "60", "-o", webpPath, pngPath)
+		convertCmd = mediaCommand(convCtx, "cwebp", "-q", "60", "-o", webpPath, pngPath)
 	} else {
 		// If neither tool is available, return error
 		return response, pkgError.InternalServerError("neither ffmpeg nor cwebp is installed for WebP conversion")
@@ -2079,7 +2058,7 @@ func getWebPInfo(ctx context.Context, filePath string) (isAnimated bool, width i
 	// Clean path to prevent path traversal
 	cleanPath := filepath.Clean(filePath)
 
-	cmd := exec.CommandContext(ctx, "webpmux", "-info", cleanPath)
+	cmd := mediaCommand(ctx, "webpmux", "-info", cleanPath)
 	output, err := cmd.Output()
 	if err != nil {
 		return false, 0, 0

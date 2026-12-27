@@ -307,7 +307,12 @@ func TestAStartSettlesALinkThatWasNeverAccepted(t *testing.T) {
 	require.True(t, b.link(t, first, linkPhone))
 	second := b.slot(t, b.ann, false)
 	b.scan(t, second, linkPhone) // no event: the server stopped here
+	_, before, err := b.rt.Store.ListAudit(context.Background(), store.AuditQuery{Limit: 1})
+	require.NoError(t, err)
 	b.restart(t)
+	_, after, err := b.rt.Store.ListAudit(context.Background(), store.AuditQuery{Limit: 1})
+	require.NoError(t, err)
+	require.Equal(t, before, after, "a start is nobody's action")
 	require.NoError(t, b.rt.Devices.RemoveDevice(as(b.ann), first))
 	require.True(t, b.sendOnly(t, second))
 }

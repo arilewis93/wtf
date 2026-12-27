@@ -54,12 +54,12 @@ func (s *ScopedDevices) SetSendOnly(ctx context.Context, id string, change domai
 	if sl.LastPhone != "" && !had {
 		change.Scope.FormerKeys = []string{types.NewJID(sl.LastPhone, types.DefaultUserServer).String()}
 	}
-	return s.setSendOnly(ctx, id, slots, change)
+	return s.setSendOnly(ctx, id, slots, change, true)
 }
 
-// setSendOnly makes a decided change to slot id, records it and, turning it
+// setSendOnly makes a decided change to slot id, records it if audit, and, turning it
 // on, clears the media of slots. SigninNumberMu is held.
-func (s *ScopedDevices) setSendOnly(ctx context.Context, id string, slots []string, change domainDevice.SendOnlyChange) error {
+func (s *ScopedDevices) setSendOnly(ctx context.Context, id string, slots []string, change domainDevice.SendOnlyChange, audit bool) error {
 	if change.On {
 		for _, slot := range slots {
 			has, err := s.hasMedia(slot)
@@ -72,12 +72,14 @@ func (s *ScopedDevices) setSendOnly(ctx context.Context, id string, slots []stri
 	if err := s.inner.SetSendOnly(ctx, id, change); err != nil {
 		return err
 	}
-	action := "send_only_off"
-	if change.On {
-		action = "send_only_on"
+	if audit {
+		action := "send_only_off"
+		if change.On {
+			action = "send_only_on"
+		}
+		u, _ := auth.UserFrom(ctx)
+		_ = s.st.Audit(ctx, store.AuditEvent{UserID: u.ID, ActorID: actorID(ctx), Action: action, DeviceID: id})
 	}
-	u, _ := auth.UserFrom(ctx)
-	_ = s.st.Audit(ctx, store.AuditEvent{UserID: u.ID, ActorID: actorID(ctx), Action: action, DeviceID: id})
 	if !change.On {
 		return nil
 	}
@@ -194,7 +196,7 @@ func (s *ScopedDevices) SettleLink(ctx context.Context, id string, startup bool)
 		return err
 	}
 	return s.setSendOnly(ctx, id, slots, domainDevice.SendOnlyChange{On: true, ConfirmDelete: true,
-		Scope: domainChatStorage.SendOnlyScope{OthersSlots: others, SignedOutSlots: signedOut, NumberShared: had}})
+		Scope: domainChatStorage.SendOnlyScope{OthersSlots: others, SignedOutSlots: signedOut, NumberShared: had}}, !startup)
 }
 
 // SettleLinks settles every slot that is linked now, for startup: a server that

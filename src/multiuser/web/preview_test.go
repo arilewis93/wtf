@@ -284,6 +284,28 @@ func TestPreviewSite(t *testing.T) {
 	p.write("home-link-error", withDialogBody(homeLimit, linkErr))
 	p.shot(previewShot{Name: "home-link-error", Page: "home-link-error", Dialog: "link-dialog"})
 
+	// Send only: the choice while linking (off, on, asking first), the marked
+	// row with its menu, and both confirmations.
+	p.write("send-only-link-on", withDialogBody(home, tmplString(t, "link_modal.html", map[string]any{"ID": "d_new", "SendOnly": true})))
+	p.shot(previewShot{Name: "send-only-link-on", Page: "send-only-link-on", Dialog: "link-dialog"})
+	ask := tmplString(t, "send_only_choice.html", map[string]any{"ID": "d_new", "Ask": true})
+	choiceRE := regexp.MustCompile(`(?s)<div class="send-only-choice".*?</p>\s*</div>|(?s)<div class="send-only-choice".*?</label>.*?</div>`)
+	p.write("send-only-link-ask", withDialogBody(home, choiceRE.ReplaceAllLiteralString(linkFrag, ask)))
+	p.shot(previewShot{Name: "send-only-link-ask", Page: "send-only-link-ask", Dialog: "link-dialog"})
+	p.shot(previewShot{Name: "send-only-turn-on", Page: "home-at-limit", Dialog: "send-only-d_work"})
+	p.shot(previewShot{Name: "send-only-menu", Page: "home-at-limit", Click: []string{"#row-d_work [data-menu-trigger]"}, ViewportOnly: true})
+	for i := range stub.devices {
+		stub.devices[i].SendOnly = stub.devices[i].ID == "d_work" || stub.devices[i].ID == "d_slot" || stub.devices[i].ID == "d_out"
+	}
+	p.write("send-only-home", get(t, e, admin, "/"))
+	p.shot(previewShot{Name: "send-only-home", Page: "send-only-home"})
+	p.shot(previewShot{Name: "send-only-turn-off", Page: "send-only-home", Dialog: "send-only-d_work"})
+	p.write("send-only-unlinked", get(t, e, other, "/"))
+	p.shot(previewShot{Name: "send-only-unlinked", Page: "send-only-unlinked"})
+	for i := range stub.devices {
+		stub.devices[i].SendOnly = false
+	}
+
 	// Per-number webhook dialog: empty, saved, refused address.
 	asWebhook := func(page string) string {
 		return strings.Replace(page, `id="link-dialog-title">Link WhatsApp<`, `id="link-dialog-title">Webhook<`, 1)

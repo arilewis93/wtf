@@ -413,6 +413,9 @@ func TestEveryRouteWithAnAPIKeyIsOwnerScoped(t *testing.T) {
 			continue
 		}
 		key := r.Method + " " + r.Path
+		if strings.HasPrefix(r.Path, "/uploads/") {
+			continue // its :id is a one-time ticket, not a device
+		}
 		if key == "DELETE /api-keys/current" {
 			continue // ends the caller's own key and reads no device id; see TestAKeyRevokesItself
 		}

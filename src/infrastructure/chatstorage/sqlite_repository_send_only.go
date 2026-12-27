@@ -123,7 +123,9 @@ func sendOnlyKeys(tx *sql.Tx, deviceID string, scope domainChatStorage.SendOnlyS
 				return nil, "", domainChatStorage.ErrNumberInUse
 			}
 			add(id)
-			add(ad)
+			if ad != jid { // the number itself is for below
+				add(ad)
+			}
 		}
 		if err := rows.Err(); err != nil {
 			return nil, "", err

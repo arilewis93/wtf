@@ -8,10 +8,8 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser"
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/web"
 	uimcp "github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp"
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/rest"
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/rest/middleware"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/upload"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/usecase"
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/require"
@@ -19,9 +17,8 @@ import (
 
 const muTestPublicURL = "https://wtf.test"
 
-// newMultiUserApp builds the app the way restServer does in multi-user mode:
-// Setup, then Install (session, pages, OAuth + /mcp, the API gate, /files),
-// then the upstream REST routes, device group last. Devices d_alice and d_bob
+// newMultiUserApp is the server's own app (buildRestApp) in multi-user mode, over
+// temporary databases. Devices d_alice and d_bob
 // exist; nobody owns them yet. mcpDeps are the usecases behind the MCP tools.
 func newMultiUserApp(t *testing.T, mcpDeps uimcp.Deps) (*fiber.App, *multiuser.Runtime, *whatsapp.DeviceManager) {
 	return newMultiUserAppWith(t, mcpDeps, nil)
@@ -46,15 +43,12 @@ func newMultiUserAppWith(t *testing.T, mcpDeps uimcp.Deps, mod func(*multiuser.S
 	if mod != nil {
 		mod(&s)
 	}
-	rt, err := multiuser.Setup(s, dm, usecase.NewDeviceService(dm, nil), t.TempDir())
+	savedDevices, savedStorages, savedUploads := deviceUsecase, config.PathStorages, uploadStore
+	t.Cleanup(func() { deviceUsecase, config.PathStorages, uploadStore = savedDevices, savedStorages, savedUploads })
+	uploadStore = upload.NewStore(t.TempDir())
+	deviceUsecase, config.PathStorages = usecase.NewDeviceService(dm, nil), t.TempDir()
+	built, err := buildRestApp(context.Background(), dm, s, mcpDeps)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = rt.Close() })
-
-	app := fiber.New(fiber.Config{ErrorHandler: web.ErrorHandler(rt.Web)})
-	app.Use(middleware.Recovery())
-	rt.Install(app, dm, mcpDeps)
-	rest.InitRestDevice(app, rt.Devices)
-	rest.InitRestAppInfo(app)
-	registerDeviceScopedRoutes(app.Group("", middleware.DeviceMiddleware(dm)))
-	return app, rt, dm
+	t.Cleanup(built.close)
+	return built.app, built.multiUser, dm
 }

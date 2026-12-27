@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
@@ -31,6 +32,9 @@ type DeviceManager struct {
 	storage  domainChatStorage.IChatStorageRepository
 	initted  bool
 	initOnce sync.Once
+
+	sendOnlyMu sync.Mutex  // WTF: see SetSendOnly
+	notLoaded  atomic.Bool // WTF: see NotReady
 }
 
 func NewDeviceManager(store *sqlstore.Container, keys *sqlstore.Container, chatStorageRepo domainChatStorage.IChatStorageRepository) *DeviceManager {
@@ -182,7 +186,7 @@ func (m *DeviceManager) IsHealthy() bool {
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.store != nil
+	return m.store != nil && !m.notLoaded.Load() // WTF
 }
 
 // DefaultDevice returns the only registered device when running in single-device mode.
@@ -369,8 +373,39 @@ func (m *DeviceManager) PurgeDevice(ctx context.Context, deviceID string) error 
 	return err
 }
 
+// LinkOf is the full JID (number:device@server) slot deviceID holds right now,
+// "" when it is not linked (WTF).
+func (m *DeviceManager) LinkOf(deviceID string) string {
+	inst, ok := m.GetDevice(deviceID)
+	if !ok || inst == nil {
+		return ""
+	}
+	inst.UpdateStateFromClient()
+	if jid := inst.ADJID(); jid != "" {
+		return jid
+	}
+	return inst.JID()
+}
+
+// NotReady says that the saved devices could not be loaded, so one that is
+// missing here may well exist (WTF).
+func (m *DeviceManager) NotReady() bool { return m != nil && m.notLoaded.Load() }
+
 // unlinkFromWhatsApp asks WhatsApp to drop this linked device; tests replace it.
 var unlinkFromWhatsApp = (*whatsmeow.Client).Logout // WTF
+
+// unlinkWait is how long WhatsApp gets to answer that, and cleanUpWait how long
+// what follows here may take (WTF). The second starts afresh: a session left
+// behind because the first took all the time would come back at the next start.
+var unlinkWait = 15 * time.Second
+
+const cleanUpWait = 15 * time.Second
+
+func askWhatsAppToUnlink(ctx context.Context, cli *whatsmeow.Client) error {
+	ctx, cancel := context.WithTimeout(ctx, unlinkWait)
+	defer cancel()
+	return unlinkFromWhatsApp(cli, ctx)
+}
 
 // PurgeDeviceReporting is PurgeDevice, and says whether WhatsApp confirmed the
 // logout (WTF). False means the phone may still list this server under Linked
@@ -401,13 +436,15 @@ func (m *DeviceManager) PurgeDeviceReporting(ctx context.Context, deviceID strin
 		inst.SetOnLoggedOut(nil)
 		// The WhatsApp unlink is best-effort: a dead/expired session may fail
 		// here, but that must not block local cleanup or fail the purge.
-		if err := unlinkFromWhatsApp(cli, ctx); err == nil {
+		if err := askWhatsAppToUnlink(ctx, cli); err == nil {
 			loggedOut = true
 		} else {
 			logrus.WithError(err).Warnf("[DEVICE_MANAGER] remote unlink failed for device %s (best-effort)", resolvedID)
 		}
 		cli.Disconnect()
 	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanUpWait) // WTF
+	defer cancel()
 
 	// Delete chatstorage data for this device (local cleanup — surfaced on failure).
 	// Chats/messages are partitioned by the WhatsApp JID once paired, while the
@@ -497,7 +534,7 @@ func (m *DeviceManager) LogoutDeviceReporting(ctx context.Context, deviceID stri
 		// The WhatsApp unlink is best-effort: a dead/expired session may fail
 		// here, but that must not block the local keep-slot cleanup below.
 		if cli.Store != nil && cli.Store.ID != nil {
-			if err := unlinkFromWhatsApp(cli, ctx); err == nil {
+			if err := askWhatsAppToUnlink(ctx, cli); err == nil {
 				loggedOut = true
 			} else {
 				logrus.WithError(err).Warnf("[DEVICE_MANAGER] remote unlink failed for device %s (best-effort)", deviceID)
@@ -506,6 +543,8 @@ func (m *DeviceManager) LogoutDeviceReporting(ctx context.Context, deviceID stri
 		cli.Disconnect()
 	}
 
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanUpWait) // WTF
+	defer cancel()
 	return loggedOut, m.keepSlotLogout(ctx, deviceID)
 }
 
@@ -641,9 +680,14 @@ var DisableOrphanSlotAdoption bool
 // LoadExistingDevices registers existing device records in the store container without connecting them.
 // This keeps the registry aware of all device IDs even before their clients are initialized.
 func (m *DeviceManager) LoadExistingDevices(ctx context.Context) error {
-	if m == nil || m.store == nil {
+	if m == nil {
 		return fmt.Errorf("device manager not initialized")
 	}
+	m.notLoaded.Store(true) // WTF: until it all has been
+	if m.store == nil {
+		return fmt.Errorf("device manager not initialized")
+	}
+	var registryErr error
 
 	m.initOnce.Do(func() {
 		m.initted = true
@@ -654,6 +698,7 @@ func (m *DeviceManager) LoadExistingDevices(ctx context.Context) error {
 		records, err := m.storage.ListDeviceRecords()
 		if err != nil {
 			logrus.WithError(err).Warn("[DEVICE_MANAGER] failed to load device registry")
+			registryErr = err // WTF
 		} else {
 			logrus.Infof("[DEVICE_MANAGER] discovered %d device records in registry", len(records))
 			m.loadFromRegistry(records)
@@ -733,7 +778,8 @@ func (m *DeviceManager) LoadExistingDevices(ctx context.Context) error {
 		m.AddDevice(instance)
 	}
 
-	return nil
+	m.notLoaded.Store(registryErr != nil) // WTF
+	return registryErr
 }
 
 // applyStoreJID stamps a store row's identity onto a slot: the bare number as the

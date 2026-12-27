@@ -27,6 +27,7 @@ import (
 // real manager and a real chat storage: a owns d_a1 and d_a2, b owns d_b1.
 type sendOnlyBench struct {
 	st    *store.Store
+	db    *sql.DB
 	repo  domainChatStorage.IChatStorageRepository
 	m     *whatsapp.DeviceManager
 	svc   domainDevice.IDeviceUsecase
@@ -45,7 +46,7 @@ func newSendOnlyBench(t *testing.T) *sendOnlyBench {
 	repo := chatstorage.NewStorageRepository(db)
 	require.NoError(t, repo.InitializeSchema())
 	m := whatsapp.NewDeviceManager(nil, nil, repo)
-	x := &sendOnlyBench{st: st, repo: repo, m: m, media: t.TempDir(),
+	x := &sendOnlyBench{st: st, db: db, repo: repo, m: m, media: t.TempDir(),
 		a: auth.WithUser(context.Background(), a), b: auth.WithUser(context.Background(), b)}
 	for id, jid := range map[string]string{"d_a1": aliceJID, "d_a2": aliceSecondJID, "d_b1": bobJID} {
 		full, err := types.ParseJID(jid)
@@ -313,7 +314,7 @@ func TestAnOldSignedOutSlotDoesNotChangeALiveLink(t *testing.T) {
 	x, scoped, _ := settleBench(t)
 	x.signOut(t, "d_a2", "27820000001", true)
 	x.keep(t, "d_a1", aliceJID)
-	require.NoError(t, scoped.SettleLinks(context.Background()))
+	require.NoError(t, scoped.CheckLinks(context.Background(), &fakePairs{devices: []PairedDevice{{ID: "d_a1", JID: aliceJID}}}))
 	require.False(t, x.isOn(t, x.a, "d_a1"))
 	require.NotZero(t, x.stored(t, "d_a1"))
 
@@ -372,4 +373,19 @@ func TestSendOnlyClearsTheAccountsOtherSlotsOfTheNumber(t *testing.T) {
 func callerID(ctx context.Context) string {
 	u, _ := auth.UserFrom(ctx)
 	return u.ID
+}
+
+// Linked now by Alice, but Bob had the number before: what is stored under it
+// may be his, so turning it on leaves it, as linking in a send-only slot does.
+func TestTurningOnSendOnlyLeavesWhatAPreviousAccountStored(t *testing.T) {
+	x, scoped, _ := settleBench(t) // d_a1 is linked; its number is not in the accounts yet
+	scoped.LinkOf = x.m.LinkOf
+	require.NoError(t, x.st.MarkSignedOut(context.Background(), "d_b1", "27820000001", ""))
+	x.m.AddDevice(whatsapp.NewDeviceInstance("d_b1", nil, x.repo))
+	x.keep(t, "d_b1", aliceJID)
+	require.NoError(t, x.svc.SetSendOnly(x.a, "d_a1", domainDevice.SendOnlyChange{On: true, ConfirmDelete: true}))
+	require.True(t, x.isOn(t, x.a, "d_a1"))
+	var rows int64
+	require.NoError(t, x.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE device_id = ?`, aliceJID).Scan(&rows))
+	require.EqualValues(t, 1, rows)
 }

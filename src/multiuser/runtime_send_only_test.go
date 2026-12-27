@@ -319,3 +319,125 @@ func TestAStartSettlesALinkThatWasNeverAccepted(t *testing.T) {
 
 // errOf keeps the error of a call that also says whether WhatsApp logged out.
 func errOf(_ bool, err error) error { return err }
+
+// state is what a client that waits for a link sees.
+func (b *linkBench) state(t *testing.T, u *store.User, id string) *domainDevice.Device {
+	t.Helper()
+	d, err := b.rt.Devices.GetDevice(as(u), id)
+	require.NoError(t, err)
+	list, err := b.rt.Devices.ListDevices(as(u))
+	require.NoError(t, err)
+	for _, l := range list {
+		if l.ID == id {
+			require.Equal(t, []any{d.Link, d.LinkRefusal, d.JID}, []any{l.Link, l.LinkRefusal, l.JID}, "the list and the detail disagree")
+		}
+	}
+	return d
+}
+
+// Ann's number is linked, Ben scans the same phone in a send-only slot, and the
+// server stops before that link was checked. The next start refuses Ben's link
+// before his setting can touch Ann's number.
+func TestAStartRefusesADuplicateThatWasNeverChecked(t *testing.T) {
+	for name, forget := range map[string]bool{"accepted before": false, "linked by an older release": true} {
+		t.Run(name, func(t *testing.T) {
+			b := newLinkBench(t)
+			anns := b.slot(t, b.ann, false)
+			require.True(t, b.link(t, anns, linkPhone))
+			b.message(t, "m1", linkPhone)
+			if forget {
+				require.NoError(t, b.rt.Store.AcceptLink(context.Background(), anns, ""))
+			}
+			bens := b.slot(t, b.ben, true)
+			b.scan(t, bens, linkPhone) // the server stopped here
+			b.restart(t)
+
+			require.False(t, b.sendOnly(t, anns))
+			b.message(t, "m2", linkPhone)
+			require.Equal(t, 2, b.kept(t, linkPhone), "Ann's messages are kept, old and new")
+			require.Equal(t, domainDevice.LinkLinked, b.state(t, b.ann, anns).Link)
+			got := b.state(t, b.ben, bens)
+			require.Equal(t, []any{domainDevice.LinkRefused, store.RefusalDuplicate, ""}, []any{got.Link, got.LinkRefusal, got.JID})
+			require.True(t, b.sendOnly(t, bens), "his empty slot keeps his choice")
+
+			// Ann is in charge of her number.
+			require.NoError(t, b.rt.Devices.SetSendOnly(as(b.ann), anns, domainDevice.SendOnlyChange{On: true, ConfirmDelete: true}))
+			require.Zero(t, b.kept(t, linkPhone))
+			require.NoError(t, b.rt.Devices.SetSendOnly(as(b.ann), anns, domainDevice.SendOnlyChange{}))
+			require.False(t, b.sendOnly(t, anns))
+		})
+	}
+}
+
+// The older link stays, whichever slot comes first and whoever has two.
+func TestAStartKeepsEveryLinkOfTheOwner(t *testing.T) {
+	b := newLinkBench(t)
+	bens := b.slot(t, b.ben, true)
+	first, second, other := b.slot(t, b.ann, false), b.slot(t, b.ann, false), b.slot(t, b.ben, false)
+	require.True(t, b.link(t, first, linkPhone))
+	require.True(t, b.link(t, second, linkPhone))
+	require.True(t, b.link(t, other, "27825550188"))
+	b.scan(t, bens, linkPhone)
+	b.restart(t)
+	require.Equal(t, domainDevice.LinkLinked, b.state(t, b.ann, first).Link)
+	require.Equal(t, domainDevice.LinkLinked, b.state(t, b.ann, second).Link)
+	require.Equal(t, domainDevice.LinkLinked, b.state(t, b.ben, other).Link)
+	require.Equal(t, domainDevice.LinkRefused, b.state(t, b.ben, bens).Link)
+}
+
+// A client that waits for "linked" is never told so about a link that is then
+// refused, however long the refusal takes.
+func TestALinkIsLinkedOnlyOnceItWasAccepted(t *testing.T) {
+	b := newLinkBench(t)
+	anns, bens := b.slot(t, b.ann, false), b.slot(t, b.ben, false)
+	require.Equal(t, domainDevice.LinkUnlinked, b.state(t, b.ann, anns).Link)
+	b.scan(t, anns, linkPhone)
+	got := b.state(t, b.ann, anns)
+	require.Equal(t, domainDevice.LinkChecking, got.Link, "scanned, and nobody has checked it yet")
+	require.Equal(t, linkPhone+"@s.whatsapp.net", got.JID)
+	require.True(t, b.link(t, anns, linkPhone))
+	require.Eventually(t, func() bool {
+		d, err := b.rt.Devices.GetDevice(as(b.ann), anns)
+		return err == nil && d.Link == domainDevice.LinkLinked
+	}, 3*time.Second, 10*time.Millisecond)
+
+	inst := b.scan(t, bens, linkPhone)
+	whatsapp.EventHook(context.Background(), inst, &events.Connected{}) // may come before the verdict
+	whatsapp.EventHook(context.Background(), inst, &events.PairSuccess{})
+	whatsapp.EventHook(context.Background(), inst, &events.Connected{})
+	require.Eventually(t, func() bool {
+		d, err := b.rt.Devices.GetDevice(as(b.ben), bens)
+		require.NoError(t, err)
+		require.Contains(t, []domainDevice.LinkState{domainDevice.LinkChecking, domainDevice.LinkRefused}, d.Link)
+		return d.Link == domainDevice.LinkRefused && d.JID == ""
+	}, 6*time.Second, time.Millisecond)
+	got = b.state(t, b.ben, bens)
+	require.Equal(t, store.RefusalDuplicate, got.LinkRefusal)
+	require.WithinDuration(t, time.Now(), *got.LinkRefusedAt, 5*time.Second)
+
+	// Another try starts clean, and works for a number that is his.
+	b.scan(t, bens, "27825550188")
+	whatsapp.EventHook(context.Background(), inst, &events.PairSuccess{})
+	require.Eventually(t, func() bool {
+		d, err := b.rt.Devices.GetDevice(as(b.ben), bens)
+		require.NoError(t, err)
+		require.NotEqual(t, domainDevice.LinkRefused, d.Link, "that was the scan before")
+		return d.Link == domainDevice.LinkLinked
+	}, 6*time.Second, time.Millisecond)
+	require.Empty(t, b.state(t, b.ben, bens).LinkRefusal)
+}
+
+// A refused scan does not make Ben one of the number's holders: Ann's messages
+// are hers alone to clear.
+func TestARefusedScanDoesNotCountAsHavingHadTheNumber(t *testing.T) {
+	b := newLinkBench(t)
+	anns, bens := b.slot(t, b.ann, false), b.slot(t, b.ben, false)
+	require.True(t, b.link(t, anns, linkPhone))
+	inst := b.scan(t, bens, linkPhone)
+	whatsapp.EventHook(context.Background(), inst, &events.PairSuccess{})
+	whatsapp.EventHook(context.Background(), inst, &events.Connected{})
+	require.Eventually(t, func() bool { inst.JID(); return inst.JID() == "" }, 6*time.Second, 10*time.Millisecond)
+	_, had, err := b.rt.Store.OthersSlots(context.Background(), b.ann.ID, linkPhone)
+	require.NoError(t, err)
+	require.False(t, had)
+}

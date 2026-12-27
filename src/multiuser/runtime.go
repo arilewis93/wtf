@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
@@ -73,6 +74,7 @@ type Runtime struct {
 	// left half done (default resumeDeletionsEvery).
 	ResumeDeletionsEvery time.Duration
 
+	dm   *whatsapp.DeviceManager
 	stop context.CancelFunc // ends Start's background work
 }
 
@@ -115,8 +117,8 @@ func (r *Runtime) Start(chats ChatData) {
 		r.Deleter.Chats = chats
 	}
 	if scoped, ok := r.Devices.(*owners.ScopedDevices); ok {
-		if err := scoped.SettleLinks(ctx); err != nil {
-			logrus.WithError(err).Error("[WTF] send only: some numbers could not be settled at startup")
+		if err := scoped.CheckLinks(ctx, dmPairs{dm: r.dm}); err != nil {
+			logrus.WithError(err).Error("[WTF] some links could not be checked at startup")
 		}
 	}
 	go func() {
@@ -199,6 +201,17 @@ func settleLink(ctx context.Context, scoped *owners.ScopedDevices, id string) er
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+}
+
+// acceptLink is AcceptLink, tried again for a moment when storage is busy.
+func acceptLink(ctx context.Context, st *store.Store, id, jid string) (err error) {
+	for range 3 {
+		if err = st.AcceptLink(ctx, id, jid); err == nil {
+			return nil
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return err
 }
 
 // pairSettleCeiling is the most the post-pair goroutine will ever wait for
@@ -340,6 +353,8 @@ func Setup(s Settings, dm *whatsapp.DeviceManager, inner domainDevice.IDeviceUse
 	devices := owners.NewScopedDevicesCapped(inner, st, func() int { return s.MaxPhones }, config.PathMedia)
 	scoped := devices.(*owners.ScopedDevices)
 	scoped.Setting = dm.SendOnlySetting
+	scoped.LinkOf, scoped.NotReady = dm.LinkOf, dm.NotReady
+	var checking sync.Map // slots whose new link has no answer yet
 
 	// A read failure here (a transient SQLite error, a saturated connection
 	// pool) used to come back as "", which the sign-in handler cannot tell
@@ -396,9 +411,23 @@ func Setup(s Settings, dm *whatsapp.DeviceManager, inner domainDevice.IDeviceUse
 	}
 	whatsapp.EventHook = func(ctx context.Context, inst *whatsapp.DeviceInstance, evt any) {
 		sh.OnEvent(ctx, inst, evt)
-		recordSlotEvent(ctx, st, inst, evt)
-		if _, ok := evt.(*events.PairSuccess); ok && inst != nil {
+		if inst == nil {
+			return
+		}
+		var scan *byte // tells this scan from a later one of the same slot
+		if _, ok := evt.(*events.PairSuccess); ok {
+			_ = st.ClearRefusal(ctx, inst.ID()) // this scan gets its own answer
+			scan = new(byte)
+			checking.Store(inst.ID(), scan)
+		}
+		// A link that may yet be refused is not this account's number, so it is
+		// not remembered as one it had.
+		if _, wait := checking.Load(inst.ID()); !wait {
+			recordSlotEvent(ctx, st, inst, evt)
+		}
+		if _, ok := evt.(*events.PairSuccess); ok {
 			go func(id string) {
+				defer checking.CompareAndDelete(id, scan)
 				// recover is only ever able to catch a panic raised in the
 				// same goroutine it runs in - a deferred recover in the
 				// EventHook closure above this one would NOT catch a panic
@@ -423,20 +452,17 @@ func Setup(s Settings, dm *whatsapp.DeviceManager, inner domainDevice.IDeviceUse
 					bg := context.Background()
 					if err := settleLink(bg, scoped, id); err != nil {
 						logrus.WithError(err).Warnf("[WTF] refused link on %s: its send only setting could not be settled", id)
-						reason := store.RefusalUnreadable
-						if errors.Is(err, pkgError.ErrSendOnlyServiceNumber) {
-							reason = store.RefusalSendOnly
-						}
-						_ = st.RecordRefusal(bg, id, reason)
-						if err := pairs.Logout(bg, id); err != nil {
+						if err := scoped.RefuseSetting(bg, pairs, id, err); err != nil {
 							logrus.WithError(err).Errorf("[WTF] could not log out the refused link on %s", id)
 						}
 						return
 					}
-					// Accepted: forget any earlier refusal and remember who this is.
-					_ = st.ClearRefusal(bg, id)
+					// Accepted: remember who this is, then say so.
 					phone, name := slotIdentity(inst)
 					_ = st.RecordIdentity(bg, id, phone, name)
+					if err := acceptLink(bg, st, id, dm.LinkOf(id)); err != nil {
+						logrus.WithError(err).Errorf("[WTF] could not record that the link on %s was accepted; it reads as being checked until the next start", id)
+					}
 				}
 			}(inst.ID())
 		}
@@ -456,7 +482,7 @@ func Setup(s Settings, dm *whatsapp.DeviceManager, inner domainDevice.IDeviceUse
 
 	deleter := &account.Deleter{Store: st, Devices: inner, MediaRoot: config.PathMedia, ServiceDevice: serviceID}
 	sweeper := &owners.StaleSlotSweeper{Store: st, Devices: inner, Live: liveSlots(dm)}
-	rt := &Runtime{Settings: s, Store: st, Auth: am, Resolver: resolver, Devices: devices, Signin: sh,
+	rt := &Runtime{dm: dm, Settings: s, Store: st, Auth: am, Resolver: resolver, Devices: devices, Signin: sh,
 		MediaRoot: config.PathMedia, Capacity: capSvc, Deleter: deleter, Sweeper: sweeper,
 		RetentionRoots: []string{config.PathMedia, config.PathSendItems}, HistoryDumpDir: config.PathStorages,
 		Web: web.Deps{Store: st, Auth: am, Passkeys: pk, Devices: devices, ProductName: s.ProductName,

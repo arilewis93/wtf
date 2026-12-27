@@ -27,6 +27,15 @@ func NewDeviceService(manager *whatsapp.DeviceManager, app domainApp.IAppUsecase
 	}
 }
 
+// missing is the answer about a device that is not here: gone, unless the saved
+// ones could not be loaded (WTF).
+func (s *serviceDevice) missing() error {
+	if s.manager.NotReady() {
+		return pkgError.ErrDevicesLoading
+	}
+	return pkgError.ErrDeviceNotFound
+}
+
 func (s *serviceDevice) ListDevices(_ context.Context) ([]domainDevice.Device, error) {
 	if s.manager == nil {
 		return []domainDevice.Device{}, nil
@@ -45,10 +54,11 @@ func (s *serviceDevice) GetDevice(_ context.Context, deviceID string) (*domainDe
 		return nil, fmt.Errorf("device manager not initialized")
 	}
 	if inst, ok := s.manager.GetDevice(deviceID); ok {
+		inst.UpdateStateFromClient() // WTF: a number just linked has its jid from here on
 		device := convertInstance(inst)
 		return &device, nil
 	}
-	return nil, fmt.Errorf("device %s not found", deviceID)
+	return nil, s.missing()
 }
 
 func (s *serviceDevice) AddDevice(ctx context.Context, deviceID string, webhook *chatstorage.DeviceWebhookConfig) (*domainDevice.Device, error) {
@@ -99,7 +109,7 @@ func (s *serviceDevice) RemoveDevice(ctx context.Context, deviceID string) (bool
 	loggedOut, err := s.manager.PurgeDeviceReporting(ctx, deviceID)
 	if err != nil {
 		if strings.Contains(err.Error(), "not found") {
-			return false, pkgError.ErrDeviceNotFound
+			return false, s.missing()
 		}
 		logrus.WithError(err).Warnf("[DEVICE] purge for %s failed", deviceID)
 		return false, fmt.Errorf("purge device %s: %w", deviceID, err)
@@ -210,7 +220,7 @@ func (s *serviceDevice) ReconnectDevice(_ context.Context, deviceID string) erro
 		client.Disconnect()
 		return client.Connect()
 	}
-	return fmt.Errorf("device %s not found", deviceID)
+	return s.missing()
 }
 
 func (s *serviceDevice) GetStatus(_ context.Context, deviceID string) (bool, bool, error) {
@@ -233,7 +243,7 @@ func (s *serviceDevice) GetStatus(_ context.Context, deviceID string) (bool, boo
 		_ = state
 		return client.IsConnected(), client.IsLoggedIn(), nil
 	}
-	return false, false, fmt.Errorf("device %s not found", deviceID)
+	return false, false, s.missing()
 }
 
 // SetDeviceWebhook sets the webhook URL for a specific device.
@@ -282,7 +292,7 @@ func (s *serviceDevice) GetDeviceWebhook(ctx context.Context, deviceID string) (
 
 	_, ok := s.manager.GetDevice(deviceID)
 	if !ok {
-		return "", fmt.Errorf("device %s not found", deviceID)
+		return "", s.missing()
 	}
 
 	storage := s.manager.GetStorage()
@@ -364,6 +374,10 @@ func convertInstance(inst *whatsapp.DeviceInstance) domainDevice.Device {
 	}
 
 	state := deriveState(inst)
+	link := domainDevice.LinkUnlinked // WTF
+	if inst.JID() != "" {
+		link = domainDevice.LinkLinked
+	}
 
 	return domainDevice.Device{
 		ID:          inst.ID(),
@@ -373,6 +387,7 @@ func convertInstance(inst *whatsapp.DeviceInstance) domainDevice.Device {
 		JID:         inst.JID(),
 		CreatedAt:   inst.CreatedAt(),
 		SendOnly:    whatsapp.SendOnly(inst), // WTF
+		Link:        link,
 	}
 }
 
@@ -384,13 +399,7 @@ func deriveState(inst *whatsapp.DeviceInstance) domainDevice.DeviceState {
 	client := inst.GetClient()
 	state := inst.State()
 	if client != nil {
-		if client.IsLoggedIn() {
-			state = domainDevice.DeviceStateLoggedIn
-		} else if client.IsConnected() {
-			state = domainDevice.DeviceStateConnected
-		} else {
-			state = domainDevice.DeviceStateDisconnected
-		}
+		state = whatsapp.ClientState(client.IsConnected(), client.IsLoggedIn())
 		inst.SetState(state)
 	}
 

@@ -3,6 +3,7 @@ package owners
 import (
 	"context"
 	"errors"
+	"slices"
 
 	domainApp "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/app"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
@@ -31,6 +32,12 @@ type ScopedDevices struct {
 	// storage (whatsapp.DeviceManager.SendOnlySetting). Nil: every slot stands
 	// alone and links are not settled.
 	Setting func(deviceID string) (on bool, jid string, err error)
+	// LinkOf is the full JID (number:device@server) slot deviceID holds now, ""
+	// when it is not linked. Nil: links are taken as accepted.
+	LinkOf func(deviceID string) string
+	// NotReady says the saved devices could not be loaded, so one that is
+	// missing is not known to be gone. Nil: they are.
+	NotReady func() bool
 	// reserve is st.ReserveOwner; tests swap it to prove the race harness.
 	reserve reserveFunc
 }
@@ -82,6 +89,10 @@ func (s *ScopedDevices) ListDevices(ctx context.Context) ([]domainDevice.Device,
 	if err != nil {
 		return nil, err
 	}
+	slots, err := s.st.SlotsOf(ctx, u.ID)
+	if err != nil {
+		return nil, err
+	}
 	all, err := s.inner.ListDevices(ctx)
 	if err != nil {
 		return nil, err
@@ -90,7 +101,15 @@ func (s *ScopedDevices) ListDevices(ctx context.Context) ([]domainDevice.Device,
 	for _, d := range all {
 		if label, ok := mine[d.ID]; ok && auth.MayUseDevice(ctx, d.ID) {
 			d.Label = label
+			s.setLink(&d, slots[d.ID])
 			out = append(out, d)
+		}
+	}
+	if s.NotReady != nil && s.NotReady() {
+		for id := range mine { // a shorter list would say the rest are gone
+			if auth.MayUseDevice(ctx, id) && !slices.ContainsFunc(out, func(d domainDevice.Device) bool { return d.ID == id }) {
+				return nil, pkgError.ErrDevicesLoading
+			}
 		}
 	}
 	return out, nil
@@ -191,6 +210,7 @@ func (s *ScopedDevices) RemoveDevice(ctx context.Context, deviceID string) (bool
 	if err != nil && !errors.Is(err, pkgError.ErrDeviceNotFound) {
 		return false, err
 	}
+	ctx = context.WithoutCancel(ctx) // the number is gone; the rest of it goes too, however long that took
 	u, _ := auth.UserFrom(ctx)
 	number := "" // kept in the audit line: the slot row that holds it is about to go
 	if sl, err := s.st.SlotOf(ctx, deviceID); err == nil {
@@ -257,6 +277,11 @@ func (s *ScopedDevices) GetDevice(ctx context.Context, id string) (*domainDevice
 		return nil, err
 	}
 	dev.Label = labels[id]
+	sl, err := s.st.SlotOf(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	s.setLink(dev, sl)
 	return dev, nil
 }
 

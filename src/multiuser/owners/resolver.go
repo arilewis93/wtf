@@ -82,6 +82,9 @@ func (r *Resolver) Resolve(ctx context.Context, deviceID string) (*whatsapp.Devi
 	}
 	inst, ok := r.dm.GetDevice(deviceID)
 	if !ok {
+		if l, can := r.dm.(interface{ NotReady() bool }); can && l.NotReady() {
+			return nil, deviceID, pkgError.ErrDevicesLoading // theirs, and not known to be gone
+		}
 		return nil, deviceID, pkgError.ErrDeviceNotFound
 	}
 	return inst, deviceID, nil

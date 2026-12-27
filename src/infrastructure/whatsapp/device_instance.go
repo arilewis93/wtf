@@ -177,19 +177,25 @@ func (d *DeviceInstance) IsLoggedIn() bool {
 	return client.IsLoggedIn()
 }
 
+// ClientState is the state of a device whose client has these flags (WTF: one
+// place, as clients compare the words).
+func ClientState(connected, loggedIn bool) domainDevice.DeviceState {
+	switch {
+	case loggedIn:
+		return domainDevice.DeviceStateLoggedIn
+	case connected:
+		return domainDevice.DeviceStateConnected
+	default:
+		return domainDevice.DeviceStateDisconnected
+	}
+}
+
 // UpdateStateFromClient refreshes the snapshot state based on the client flags.
 func (d *DeviceInstance) UpdateStateFromClient() domainDevice.DeviceState {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	switch {
-	case d.client != nil && d.client.IsLoggedIn():
-		d.state = domainDevice.DeviceStateLoggedIn
-	case d.client != nil && d.client.IsConnected():
-		d.state = domainDevice.DeviceStateConnected
-	default:
-		d.state = domainDevice.DeviceStateDisconnected
-	}
+	d.state = ClientState(d.client != nil && d.client.IsConnected(), d.client != nil && d.client.IsLoggedIn())
 
 	d.refreshIdentityLocked()
 	return d.state

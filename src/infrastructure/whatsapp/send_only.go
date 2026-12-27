@@ -30,6 +30,7 @@ type sendOnlyAnswer struct {
 	on  bool
 }
 
+// rememberSendOnly keeps what was just saved.
 func (i *DeviceInstance) rememberSendOnly(on bool) {
 	i.sendOnly.Store(&sendOnlyAnswer{jid: i.JID(), on: on})
 }
@@ -61,7 +62,13 @@ func SendOnly(inst *DeviceInstance) bool {
 	if !found {
 		return last != nil && last.on
 	}
-	inst.rememberSendOnly(on)
+	// Only if nothing newer was remembered while this was being read: an older
+	// "off" must not stand in for a newer "on" when the next read fails.
+	if !inst.sendOnly.CompareAndSwap(last, &sendOnlyAnswer{jid: inst.JID(), on: on}) {
+		if now := inst.sendOnly.Load(); now != nil && now.jid == inst.JID() {
+			return now.on
+		}
+	}
 	return on
 }
 
@@ -114,6 +121,9 @@ func (m *DeviceManager) SetSendOnly(deviceID string, on bool, scope domainChatSt
 	if inst.JID() != "" {
 		m.persistInstanceRecord(inst)
 	}
+	// Saved and remembered in one go, so two changes at once end the same in both.
+	m.sendOnlyMu.Lock()
+	defer m.sendOnlyMu.Unlock()
 	if err := m.storage.SetDeviceSendOnly(inst.ID(), on, scope); err != nil {
 		return err
 	}

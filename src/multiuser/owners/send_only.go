@@ -35,12 +35,16 @@ func (s *ScopedDevices) SetSendOnly(ctx context.Context, id string, change domai
 	if err != nil {
 		return err
 	}
+	phone, live := phoneNumber(s.numberOf(id)) // before what the accounts last noted
+	if !live {
+		phone = sl.LastPhone
+	}
 	if change.On {
-		if err := s.refuseSigninNumber(ctx, id, sl.LastPhone); err != nil {
+		if err := s.refuseSigninNumber(ctx, id, phone); err != nil {
 			return err
 		}
 	}
-	others, had, err := s.st.OthersSlots(ctx, u.ID, sl.LastPhone)
+	others, had, err := s.st.OthersSlots(ctx, u.ID, phone)
 	if err != nil {
 		return err
 	}
@@ -48,11 +52,11 @@ func (s *ScopedDevices) SetSendOnly(ctx context.Context, id string, change domai
 	if err != nil {
 		return err
 	}
-	change.Scope = domainChatStorage.SendOnlyScope{OthersSlots: others, SignedOutSlots: signedOut}
+	change.Scope = domainChatStorage.SendOnlyScope{OthersSlots: others, SignedOutSlots: signedOut, NumberShared: had}
 	// What is stored under a number somebody else has had as well may be theirs:
 	// it is left for them, or for retention, to clear.
-	if sl.LastPhone != "" && !had {
-		change.Scope.FormerKeys = []string{types.NewJID(sl.LastPhone, types.DefaultUserServer).String()}
+	if phone != "" && !had {
+		change.Scope.FormerKeys = []string{types.NewJID(phone, types.DefaultUserServer).String()}
 	}
 	return s.setSendOnly(ctx, id, slots, change, true)
 }
@@ -197,22 +201,6 @@ func (s *ScopedDevices) SettleLink(ctx context.Context, id string, startup bool)
 	}
 	return s.setSendOnly(ctx, id, slots, domainDevice.SendOnlyChange{On: true, ConfirmDelete: true,
 		Scope: domainChatStorage.SendOnlyScope{OthersSlots: others, SignedOutSlots: signedOut, NumberShared: had}}, !startup)
-}
-
-// SettleLinks settles every slot that is linked now, for startup: a server that
-// stopped between a scan and its acceptance never settled that one.
-func (s *ScopedDevices) SettleLinks(ctx context.Context) error {
-	devs, err := s.inner.ListDevices(ctx)
-	if err != nil {
-		return err
-	}
-	var errs []error
-	for _, d := range devs {
-		if err := s.SettleLink(ctx, d.ID, true); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", d.ID, err))
-		}
-	}
-	return errors.Join(errs...)
 }
 
 // refuseSigninNumber also covers the sign-in number linked a second time: the

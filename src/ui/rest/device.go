@@ -2,6 +2,7 @@ package rest
 
 import (
 	"context"
+	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
@@ -203,12 +204,15 @@ func (handler *Device) Status(c fiber.Ctx) error {
 		Status:  200,
 		Code:    "SUCCESS",
 		Message: "Device status",
-		Results: map[string]any{
-			"device_id":    deviceID,
-			"is_connected": isConnected,
-			"is_logged_in": isLoggedIn,
-			"send_only":    device.SendOnly,
-		},
+		Results: struct { // WTF: Device's own fields for the link, spelled once more
+			DeviceID      string                 `json:"device_id"`
+			IsConnected   bool                   `json:"is_connected"`
+			IsLoggedIn    bool                   `json:"is_logged_in"`
+			SendOnly      bool                   `json:"send_only"`
+			Link          domainDevice.LinkState `json:"link"`
+			LinkRefusal   string                 `json:"link_refusal,omitempty"`
+			LinkRefusedAt *time.Time             `json:"link_refused_at,omitempty"`
+		}{deviceID, isConnected, isLoggedIn, device.SendOnly, device.Link, device.LinkRefusal, device.LinkRefusedAt},
 	})
 }
 

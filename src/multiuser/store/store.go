@@ -176,6 +176,9 @@ var migrations = []string{
 	`CREATE TRIGGER api_keys_number_changed AFTER UPDATE OF last_phone, user_id ON device_owners
 		WHEN NEW.last_phone IS NOT OLD.last_phone OR NEW.user_id IS NOT OLD.user_id BEGIN
 		UPDATE api_keys SET revoked_at = CURRENT_TIMESTAMP WHERE device_id = OLD.device_id AND revoked_at IS NULL; END`,
+	// The link of the slot that was checked and accepted, as number:device@server.
+	// Any other link it holds has not been (AcceptLink).
+	`ALTER TABLE device_owners ADD COLUMN accepted_jid TEXT NOT NULL DEFAULT ''`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

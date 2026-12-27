@@ -63,6 +63,11 @@ func DeviceMiddleware(dm *whatsapp.DeviceManager) fiber.Handler {
 		} else {
 			instance, resolvedID, err = dm.ResolveDevice(deviceID)
 		}
+		if errors.Is(err, pkgError.ErrDevicesLoading) { // WTF: not known to be gone
+			return c.Status(pkgError.ErrDevicesLoading.StatusCode()).JSON(utils.ResponseData{
+				Code: pkgError.ErrDevicesLoading.ErrCode(), Message: pkgError.ErrDevicesLoading.Error(),
+			})
+		}
 		if err != nil {
 			// WTF: a validation-style error (e.g. "more than one of your
 			// WhatsApp numbers is named X; rename one...") carries its own

@@ -145,12 +145,19 @@ var numberKeyMay = map[string]bool{
 	"POST /send/message": true, "POST /send/image": true, "POST /send/link": true,
 }
 
+// What answers anybody, before a key is looked at: a health check, and uploads
+// that go by a one-time ticket in the path. By hand, for the same reason.
+var numberKeyPublic = map[string]bool{
+	"GET /health": true, "PUT /uploads/:id": true, "GET /uploads/:id/*": true,
+}
+
 // Every route the app really has, whatever adds it: a one-number key is
 // refused on all of them but the few above. A route added tomorrow is walked
 // here without anyone touching this test, and is refused until it is allowed.
 func TestOneNumberKeyIsRefusedOnEveryOtherRoute(t *testing.T) {
 	x := newNumberKeyApp(t)
 	x.app.Get("/added/tomorrow", func(c fiber.Ctx) error { return c.SendString("in") })
+	public := map[string]bool{}
 	seen, refused := map[string]bool{}, 0
 	for _, r := range x.app.GetRoutes(true) {
 		for _, own := range []string{"d_alice", "d_bob"} {
@@ -168,6 +175,12 @@ func TestOneNumberKeyIsRefusedOnEveryOtherRoute(t *testing.T) {
 				continue // no route of ours; the test client cannot send them
 			}
 			status, body := x.do(x.key, r.Method, path, "", "")
+			if numberKeyPublic[name] {
+				public[name] = true
+				without, _ := x.do("", r.Method, path, "", "")
+				require.Equal(t, without, status, "%s: the key adds nothing", name)
+				continue
+			}
 			require.Equal(t, http.StatusForbidden, status, "%s as %s", name, path)
 			if r.Method != http.MethodHead {
 				require.Equal(t, "KEY_SCOPE_REFUSED", body["code"], name)
@@ -176,6 +189,7 @@ func TestOneNumberKeyIsRefusedOnEveryOtherRoute(t *testing.T) {
 		}
 	}
 	require.Len(t, seen, len(numberKeyMay), "every allowed route exists")
+	require.Len(t, public, len(numberKeyPublic), "every public route exists")
 	require.Greater(t, refused, 200, "the walk really covered the app")
 	require.Empty(t, x.sent.devices)
 
@@ -484,4 +498,101 @@ func TestOneNumberKeyIsNotToldWhatFailedInside(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A refusal always says which one it is, in JSON, for every kind of caller.
+func TestEveryRefusalOnTheKeysRoutesCarriesACode(t *testing.T) {
+	x := newNumberKeyApp(t)
+	routes := [][2]string{{"GET", "/devices"}, {"GET", "/devices/d_alice"}, {"GET", "/devices/d_alice/status"}, {"GET", "/user/check?phone=1"},
+		{"POST", "/send/message"}, {"POST", "/send/image"}, {"POST", "/send/link"}, {"DELETE", "/api-keys/current"}}
+	check := func(status int, code, key, method, path string, headers ...string) {
+		t.Helper()
+		got, body := x.do(key, method, path, "", "", headers...)
+		require.Equal(t, status, got, "%s %s: %v", method, path, body)
+		require.Equal(t, code, body["code"], "%s %s", method, path)
+		require.NotEmpty(t, body["message"])
+	}
+	for _, r := range routes {
+		check(401, "UNAUTHENTICATED", "", r[0], r[1])
+		check(401, "UNAUTHENTICATED", "", r[0], r[1], "Accept", "text/html")
+		check(401, "INVALID_API_KEY", "wtfk_wrong", r[0], r[1])
+		check(401, "UNAUTHENTICATED", "", r[0], r[1], "Authorization", "Bearer nonsense") // no key of ours at all
+		path, _, _ := strings.Cut(r[1], "?")
+		check(403, "KEY_SCOPE_REFUSED", x.key, "PATCH", path)
+		check(403, "KEY_SCOPE_REFUSED", x.key, r[0], path+"/nothing/here")
+		check(405, "METHOD_NOT_ALLOWED", x.full, "PATCH", path, "X-Device-Id", "d_alice")
+		if !strings.HasPrefix(path, "/devices/") {
+			check(404, "NOT_FOUND", x.full, r[0], path+"/nothing/here", "X-Device-Id", "d_alice")
+		}
+	}
+	for _, key := range []string{x.key, x.full} {
+		check(404, "NOT_FOUND", key, "GET", "/devices/d_none")
+		check(404, "NOT_FOUND", key, "GET", "/devices/d_none/status")
+	}
+	check(404, "NOT_FOUND", x.key, "POST", "/send/message", "X-Device-Id", "d_none")
+	check(404, "DEVICE_NOT_FOUND", x.full, "POST", "/send/message", "X-Device-Id", "d_none")
+	// A program that names a path wrong still gets no web page.
+	check(404, "NOT_FOUND", x.full, "GET", "/device/d_alice", "X-Device-Id", "d_alice")
+}
+
+// While the saved numbers are not loaded, one that is missing is not gone: a
+// client told 404 would throw its link away.
+func TestANumberThatIsNotLoadedYetIsNotReportedAsGone(t *testing.T) {
+	for _, one := range []bool{true, false} {
+		x := newNumberKeyApp(t)
+		x.dm.RemoveDevice("d_alice")
+		key, more := x.key, []string(nil)
+		if !one {
+			key, more = x.full, []string{"X-Device-Id", "d_alice"}
+		}
+		status, body := x.do(key, "GET", "/devices/d_alice", "", "")
+		require.Equal(t, 404, status, body)
+		require.Equal(t, "NOT_FOUND", body["code"])
+
+		// The WhatsApp store cannot be read.
+		require.Error(t, x.dm.LoadExistingDevices(context.Background()))
+		require.True(t, x.dm.NotReady())
+		for _, r := range [][4]string{{"GET", "/devices"}, {"GET", "/devices/d_alice"}, {"GET", "/devices/d_alice/status"},
+			{"GET", "/user/check?phone=1"}, {"POST", "/send/message", jsonType, `{"phone":"1","message":"hi"}`}} {
+			status, body := x.do(key, r[0], r[1], r[2], r[3], more...)
+			require.Equal(t, 503, status, "%v %v", r, body)
+			require.Equal(t, "DEVICES_LOADING", body["code"], r)
+		}
+		status, _ = x.do("", "GET", "/health", "", "")
+		require.Equal(t, 503, status)
+		// Somebody else's, or nobody's, stays a plain 404.
+		status, _ = x.do(key, "GET", "/devices/d_none", "", "")
+		require.Equal(t, 404, status)
+		require.Empty(t, x.sent.devices)
+	}
+}
+
+// The status says whether the link may be used, so a client need not guess how
+// long a refusal takes.
+func TestTheStatusSaysWhetherTheLinkWasAccepted(t *testing.T) {
+	x := newNumberKeyApp(t)
+	ctx := context.Background()
+	status := func() map[string]any {
+		_, one := x.do(x.key, "GET", "/devices/d_alice", "", "")
+		_, short := x.do(x.key, "GET", "/devices/d_alice/status", "", "")
+		a, b := one["results"].(map[string]any), short["results"].(map[string]any)
+		require.Equal(t, a["link"], b["link"])
+		require.Equal(t, a["link_refusal"], b["link_refusal"])
+		require.Equal(t, a["link_refused_at"], b["link_refused_at"])
+		return b
+	}
+	require.Equal(t, "unlinked", status()["link"])
+	jid := types.NewADJID("27825550100", 0, 7)
+	inst, _ := x.dm.GetDevice("d_alice")
+	inst.SetClient(whatsmeow.NewClient(&wmstore.Device{ID: &jid}, nil))
+	require.Equal(t, "checking", status()["link"])
+	require.NoError(t, x.rt.Store.AcceptLink(ctx, "d_alice", jid.String()))
+	require.Equal(t, "linked", status()["link"])
+	require.NotContains(t, status(), "link_refusal")
+	inst.ResetClient()
+	require.Equal(t, "unlinked", status()["link"])
+	require.NoError(t, x.rt.Store.RecordRefusal(ctx, "d_alice", store.RefusalDuplicate))
+	require.Equal(t, "refused", status()["link"])
+	require.Equal(t, "duplicate", status()["link_refusal"])
+	require.NotEmpty(t, status()["link_refused_at"])
 }

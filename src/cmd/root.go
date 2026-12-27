@@ -687,6 +687,27 @@ func initChatStorage() (*sql.DB, error) {
 	return db, nil
 }
 
+// loadDevices loads the saved devices before anything is served (WTF). When that
+// keeps failing the server still starts, answers 503 DEVICES_LOADING for a
+// number it does not have, and fails its health check so that it is restarted.
+func loadDevices(ctx context.Context, dm interface{ LoadExistingDevices(context.Context) error }) {
+	for try := 1; ; try++ {
+		err := dm.LoadExistingDevices(ctx)
+		if err == nil {
+			return
+		}
+		logrus.WithError(err).Errorf("could not load the saved devices (attempt %d of %d)", try, loadDevicesTries)
+		if try == loadDevicesTries {
+			return
+		}
+		time.Sleep(loadDevicesPause)
+	}
+}
+
+var loadDevicesPause = time.Second
+
+const loadDevicesTries = 5
+
 func initApp() {
 	if config.AppDebug {
 		config.WhatsappLogLevel = "DEBUG"
@@ -742,7 +763,7 @@ func initApp() {
 	// Initialize device manager and usecase for multi-device support
 	dm := whatsapp.GetDeviceManager()
 	if dm != nil {
-		_ = dm.LoadExistingDevices(ctx)
+		loadDevices(ctx, dm) // WTF
 	}
 
 	// Usecase

@@ -941,7 +941,6 @@ main:focus { outline: none; }
 .check-title { font-weight: var(--weight-medium); }
 .check-hint { color: var(--ink-3); font-size: var(--text-sm); }
 .send-only-choice { display: flex; flex-direction: column; gap: var(--s-2); width: 100%; }
-.send-only-choice .form-error[hidden] { display: none; }
 .send-only-ask p { margin: 0 0 var(--s-2); }
 /* A quiet line at the foot of a page (how long messages are kept). */
 .page-note { display: flex; align-items: center; gap: var(--s-2); margin: var(--s-6) 0 0; color: var(--ink-3); font-size: var(--text-sm); }

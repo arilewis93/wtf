@@ -424,7 +424,7 @@
       var box = choice.querySelector("input[type=checkbox]");
       box.checked = box.defaultChecked;
       var failed = choice.querySelector("[data-save-failed]");
-      if (failed) failed.hidden = false;
+      if (failed) failed.textContent = failed.getAttribute("data-save-failed");
     });
   });
 

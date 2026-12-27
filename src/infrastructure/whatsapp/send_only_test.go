@@ -304,6 +304,7 @@ func TestTurningSendOnlyOffStartsStoringAgain(t *testing.T) {
 	require.NoError(t, b.repo.SetDeviceSendOnly("d_1", false, domainChatStorage.SendOnlyScope{}))
 	whatsapp.HandleEvent(context.Background(), inst, incoming("m2", textMessage()))
 	require.Equal(t, 1, b.contentRows(t, inst)["messages"])
+	require.Eventually(t, func() bool { return b.hookCalls(inst.JID()) == 1 }, 10*time.Second, 10*time.Millisecond)
 }
 
 // The first history sync can arrive before the slot's number is saved: only
@@ -673,4 +674,26 @@ func TestAFilledDatabaseFromBeforeSendOnlyUpgradesIntact(t *testing.T) {
 		require.NoError(t, b.repo.CreateMessage(whatsapp.ContextWithDevice(context.Background(), inst), incoming("m2", textMessage())))
 		require.Equal(t, 2, b.contentRows(t, inst)["messages"], "still stores")
 	}
+}
+
+// Made send only after the history event was let in and before its file exists:
+// the switch had nothing to delete yet, so the file goes when it is written.
+func TestAHistoryFileWrittenAfterTheSwitchIsRemoved(t *testing.T) {
+	b := newBench(t)
+	inst := b.device(t, "d_1", "27820000001")
+	m := whatsapp.NewDeviceManager(nil, nil, b.repo)
+	m.AddDevice(inst)
+	flipped := false
+	whatsapp.HistoryCutoffHook = func() (time.Time, bool) { // called right before the file is opened
+		if !flipped {
+			flipped = true
+			require.NoError(t, m.SetSendOnly("d_1", true, domainChatStorage.SendOnlyScope{}))
+		}
+		return time.Time{}, false
+	}
+	t.Cleanup(func() { whatsapp.HistoryCutoffHook = nil })
+	whatsapp.HandleEvent(context.Background(), inst, historySync())
+	require.True(t, flipped)
+	require.Empty(t, b.files(t))
+	require.Empty(t, b.contentRows(t, inst))
 }

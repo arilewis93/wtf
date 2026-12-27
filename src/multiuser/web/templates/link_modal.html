@@ -98,7 +98,7 @@
   {{if .Ask}}
   {{template "send_only_ask" .}}
   {{end}}
-  <p class="form-error" role="alert"{{if not .Error}} data-save-failed hidden{{end}}>{{or .Error "That wasn't saved. Try again."}}</p>
+  <p class="form-error" role="alert" data-save-failed="That wasn't saved. Try again.">{{.Error}}</p>
 </div>
 {{end}}
 

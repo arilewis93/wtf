@@ -4230,8 +4230,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
           description: Sync already in progress, or the number is send only and has nothing stored to copy (code SEND_ONLY, WTF)
-          description: Sync already in progress
           content:
             application/json:
               schema:

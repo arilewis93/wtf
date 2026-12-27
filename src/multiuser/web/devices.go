@@ -1,12 +1,14 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/store"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
@@ -195,14 +197,30 @@ func mountDevices(app *fiber.App, d Deps) {
 	})
 
 	app.Post("/ui/devices/:id/unlink", page, csrf, func(c fiber.Ctx) error {
-		if err := d.Devices.RemoveDevice(c.Context(), c.Params("id")); err != nil {
+		linked := wasLinked(c.Context(), d, c.Params("id"))
+		loggedOut, err := d.Devices.RemoveDevice(c.Context(), c.Params("id"))
+		if err != nil {
 			if errors.Is(err, pkgError.ErrDeviceNotFound) {
 				return fiber.ErrNotFound
 			}
 			return err
 		}
+		if linked && !loggedOut {
+			return c.Redirect().Status(fiber.StatusSeeOther).To("/?unlink=" + unlinkUnconfirmed)
+		}
 		return c.Redirect().Status(fiber.StatusSeeOther).To("/")
 	})
+}
+
+// unlinkUnconfirmed marks the page shown after an unlink WhatsApp did not
+// confirm: everything here is gone, but the phone may still list this server.
+const unlinkUnconfirmed = "unconfirmed"
+
+// wasLinked says whether slot id holds a number the phone has not signed out,
+// so that there is something for the phone to still list. Unknown counts as yes.
+func wasLinked(ctx context.Context, d Deps, id string) bool {
+	sl, err := d.Store.SlotOf(ctx, id)
+	return err != nil || (sl.LastPhone != "" && sl.SignedOutAt == nil)
 }
 
 // renderLink draws the link dialog's body for one of the caller's numbers.
@@ -248,7 +266,7 @@ func homeData(c fiber.Ctx, d Deps) (map[string]any, error) {
 	atLimit := u != nil && u.MaxDevices > 0 && len(list) >= u.MaxDevices
 	data := map[string]any{
 		"Devices": list, "Connected": connected, "AtLimit": atLimit, "LimitMessage": deviceLimitMessage, "ServiceID": "",
-		"Retention": retentionNote(d.RetentionHours),
+		"Retention": retentionNote(d.RetentionHours), "Unconfirmed": c.Query("unlink") == unlinkUnconfirmed, "LinkedAs": config.AppOs,
 	}
 	if u != nil {
 		// What each slot remembers (signed out from the phone, refused link).

@@ -25,7 +25,7 @@ type StaleSlotSweeper struct {
 	// Devices is the inner (unscoped) device usecase: RemoveDevice purges the
 	// slot from the device manager. ErrDeviceNotFound counts as done.
 	Devices interface {
-		RemoveDevice(ctx context.Context, deviceID string) error
+		RemoveDevice(ctx context.Context, deviceID string) (bool, error)
 	}
 	// Live lists the device manager's slots with their current JID. A slot
 	// with a JID right now is linked whatever accounts.db has recorded yet,
@@ -86,7 +86,7 @@ func (s *StaleSlotSweeper) SweepOnce(ctx context.Context) (int, error) {
 			}
 			continue
 		}
-		if err := s.Devices.RemoveDevice(ctx, sl.DeviceID); err != nil && !errors.Is(err, pkgError.ErrDeviceNotFound) {
+		if _, err := s.Devices.RemoveDevice(ctx, sl.DeviceID); err != nil && !errors.Is(err, pkgError.ErrDeviceNotFound) {
 			logrus.WithError(err).Warnf("[WTF] stale slot %s: freed its place, but the device manager kept it", sl.DeviceID)
 		}
 		_ = s.Store.Audit(ctx, store.AuditEvent{UserID: sl.UserID, Action: "device_slot_expired", DeviceID: sl.DeviceID})

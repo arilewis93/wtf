@@ -120,7 +120,7 @@ func TestStartFreesStaleSlots(t *testing.T) {
 	require.False(t, ok)
 	_, ok = dm.GetDevice("d_new")
 	require.True(t, ok)
-	require.ErrorIs(t, rt.Deleter.Devices.RemoveDevice(ctx, "d_old"), pkgError.ErrDeviceNotFound)
+	require.ErrorIs(t, errOf(rt.Deleter.Devices.RemoveDevice(ctx, "d_old")), pkgError.ErrDeviceNotFound)
 }
 
 type chatsRecorder struct {

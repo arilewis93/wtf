@@ -8,6 +8,7 @@
   {{if .Data.ServiceDown}}
   <p class="banner banner-danger" role="alert">{{icon "triangle-alert"}}<span><strong>Sign-in is down: the sign-in number isn't connected.</strong> Reconnect it below, or <a href="/admin/settings">choose another number</a>.</span></p>
   {{end}}
+  {{if .Data.Unconfirmed}}<p class="notice notice-warn" role="status">{{icon "triangle-alert"}}<span>Unlinked here, but WhatsApp didn't confirm it. On your phone, open WhatsApp, tap Settings, then Linked devices, and log out {{.Data.LinkedAs}} if it's still there.</span></p>{{end}}
   {{if .Data.AtLimit}}<p class="notice">{{icon "info"}}<span>{{.Data.LimitMessage}}</span></p>{{end}}
   {{if .Data.NoPasskeys}}
   <section class="nudge" data-nudge="passkey" aria-labelledby="nudge-title">

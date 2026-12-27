@@ -535,3 +535,49 @@ func TestPurgeDevice_SurfacesSharedJIDLookupFailureAndKeepsSlot(t *testing.T) {
 		t.Fatal("expected slot to remain registered so the purge can be retried")
 	}
 }
+
+// Only WhatsApp's own answer counts as logged out; the clean-up here happens
+// either way (WTF).
+func TestUnlinkingReportsWhetherWhatsAppConfirmed(t *testing.T) {
+	saved := unlinkFromWhatsApp
+	t.Cleanup(func() { unlinkFromWhatsApp = saved })
+	for _, confirmed := range []bool{true, false} {
+		unlinkFromWhatsApp = func(*whatsmeow.Client, context.Context) error {
+			if confirmed {
+				return nil
+			}
+			return whatsmeow.ErrIQTimedOut
+		}
+		for _, linked := range []bool{true, false} {
+			for name, unlink := range map[string]func(*DeviceManager) (bool, error){
+				"remove": func(m *DeviceManager) (bool, error) { return m.PurgeDeviceReporting(context.Background(), "slot") },
+				"logout": func(m *DeviceManager) (bool, error) { return m.LogoutDeviceReporting(context.Background(), "slot") },
+			} {
+				ctx := context.Background()
+				primaryStore := newTestSQLStore(t)
+				adJID := types.NewADJID("6281999999991", types.WhatsAppDomain, 15)
+				dev := newTestStoreDevice(primaryStore, adJID, "primary")
+				if err := dev.Save(ctx); err != nil {
+					t.Fatal(err)
+				}
+				m := NewDeviceManager(primaryStore, nil, &keepSlotStubStorage{})
+				inst := &DeviceInstance{id: "slot", jid: adJID.ToNonAD().String(), createdAt: time.Now()}
+				if linked {
+					inst.client = whatsmeow.NewClient(dev, nil)
+				}
+				m.devices["slot"] = inst
+				got, err := unlink(m)
+				if err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+				if want := confirmed && linked; got != want {
+					t.Fatalf("%s (confirmed %v, linked %v): reported %v", name, confirmed, linked, got)
+				}
+				assertStoreLacksJID(t, ctx, primaryStore, adJID.ToNonAD().String())
+				if _, ok := m.GetDevice("slot"); ok != (name == "logout") {
+					t.Fatalf("%s: slot kept = %v", name, ok)
+				}
+			}
+		}
+	}
+}

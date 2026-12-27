@@ -158,10 +158,10 @@ func (b *linkBench) kept(t *testing.T, phone string) (n int) {
 func TestASecondLinkOfASendOnlyNumberStaysSendOnly(t *testing.T) {
 	leave := map[string]func(t *testing.T, b *linkBench, id string){
 		"removed": func(t *testing.T, b *linkBench, id string) {
-			require.NoError(t, b.rt.Devices.RemoveDevice(as(b.ann), id))
+			require.NoError(t, errOf(b.rt.Devices.RemoveDevice(as(b.ann), id)))
 		},
 		"logged out": func(t *testing.T, b *linkBench, id string) {
-			require.NoError(t, b.rt.Devices.LogoutDevice(as(b.ann), id))
+			require.NoError(t, errOf(b.rt.Devices.LogoutDevice(as(b.ann), id)))
 		},
 	}
 	for name, gone := range leave {
@@ -200,7 +200,7 @@ func TestASendOnlyNumberLinkedAgainAfterSigningOutStaysSendOnly(t *testing.T) {
 	b := newLinkBench(t)
 	first := b.slot(t, b.ann, true)
 	require.True(t, b.link(t, first, linkPhone))
-	require.NoError(t, b.rt.Devices.LogoutDevice(as(b.ann), first))
+	require.NoError(t, errOf(b.rt.Devices.LogoutDevice(as(b.ann), first)))
 	second := b.slot(t, b.ann, false)
 	require.True(t, b.link(t, second, linkPhone))
 	require.True(t, b.sendOnly(t, second))
@@ -210,7 +210,7 @@ func TestASendOnlyNumberLinkedAgainAfterSigningOutStaysSendOnly(t *testing.T) {
 	b.message(t, "m1", linkPhone)
 	b.restart(t)
 	require.False(t, b.sendOnly(t, second))
-	require.NoError(t, b.rt.Devices.LogoutDevice(as(b.ann), second))
+	require.NoError(t, errOf(b.rt.Devices.LogoutDevice(as(b.ann), second)))
 	third := b.slot(t, b.ann, false)
 	require.True(t, b.link(t, third, linkPhone))
 	require.False(t, b.sendOnly(t, third))
@@ -252,7 +252,7 @@ func TestLinkingInASendOnlySlotClearsWhatTheAccountKeptForThatNumber(t *testing.
 	other := b.slot(t, b.ann, false)
 	require.True(t, b.link(t, other, "27825550188"))
 	b.message(t, "m1", "27825550188")
-	require.NoError(t, b.rt.Devices.LogoutDevice(as(b.ann), first))
+	require.NoError(t, errOf(b.rt.Devices.LogoutDevice(as(b.ann), first)))
 	require.Equal(t, 1, b.kept(t, linkPhone))
 
 	second := b.slot(t, b.ann, true)
@@ -272,7 +272,7 @@ func TestLinkingInASendOnlySlotLeavesAnotherAccountsMessages(t *testing.T) {
 	bens := b.slot(t, b.ben, false)
 	require.True(t, b.link(t, bens, linkPhone))
 	b.message(t, "m1", linkPhone)
-	require.NoError(t, b.rt.Devices.LogoutDevice(as(b.ben), bens))
+	require.NoError(t, errOf(b.rt.Devices.LogoutDevice(as(b.ben), bens)))
 	dump := filepath.Join(config.PathStorages, "history-1-"+linkPhone+"@s.whatsapp.net-1-RECENT.json")
 	require.NoError(t, os.WriteFile(dump, []byte("{}"), 0o600))
 
@@ -313,6 +313,9 @@ func TestAStartSettlesALinkThatWasNeverAccepted(t *testing.T) {
 	_, after, err := b.rt.Store.ListAudit(context.Background(), store.AuditQuery{Limit: 1})
 	require.NoError(t, err)
 	require.Equal(t, before, after, "a start is nobody's action")
-	require.NoError(t, b.rt.Devices.RemoveDevice(as(b.ann), first))
+	require.NoError(t, errOf(b.rt.Devices.RemoveDevice(as(b.ann), first)))
 	require.True(t, b.sendOnly(t, second))
 }
+
+// errOf keeps the error of a call that also says whether WhatsApp logged out.
+func errOf(_ bool, err error) error { return err }

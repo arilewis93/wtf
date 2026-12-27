@@ -197,6 +197,8 @@ func TestUnlinkNumberRemovesOnlyMine(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, e.bob.ID, owner, "Bob's number is untouched")
 	e.okCall(e.aliceKey, UnlinkNumberTool, map[string]any{"device_id": "d_spare"})
+	require.Contains(t, unlinkedText("d_1", false), "Linked devices")
+	require.NotContains(t, unlinkedText("d_1", true), "Linked devices")
 	assert.NotContains(t, e.okCall(e.aliceKey, MyDevicesTool, nil), "d_spare")
 }
 

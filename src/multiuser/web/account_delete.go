@@ -140,7 +140,7 @@ func deleteConfirm(v *deleteView, csrf string) map[string]any {
 	m := map[string]any{
 		"ID": "delete-account", "Action": "/account/delete", "CSRF": csrf, "Icon": "trash-2",
 		"Title": "Delete your account?", "Items": v.Items(),
-		"Body":  "This can't be undone. Your WhatsApp account and the chats on your phone stay as they are.",
+		"Body":  "This can't be undone. Your WhatsApp account and the chats on your phone stay as they are. If your phone still lists a number here afterwards, remove it in WhatsApp, under Linked devices.",
 		"Typed": typeLabel, "TypedName": "confirm",
 		"Button": "Delete account", "Busy": "Deleting…", "Error": v.Error, "Invalid": v.Invalid,
 	}
@@ -158,7 +158,7 @@ func adminDeleteConfirm(v *deleteView, csrf string) map[string]any {
 	m := map[string]any{
 		"ID": "delete-" + v.UserID, "Action": "/admin/users/" + v.UserID + "/delete", "CSRF": csrf, "Icon": "trash-2",
 		"Title": "Delete " + displayPhone(v.Phone) + "?", "Items": v.Items(),
-		"Body":  "This can't be undone. Their WhatsApp account and the chats on their phone stay as they are.",
+		"Body":  "This can't be undone. Their WhatsApp account and the chats on their phone stay as they are. If their phone still lists a number here afterwards, they can remove it in WhatsApp, under Linked devices.",
 		"Typed": typeTheirLabel, "TypedName": "confirm",
 		"Button": "Delete account", "Busy": "Deleting…", "Error": v.Error, "Invalid": v.Invalid,
 	}

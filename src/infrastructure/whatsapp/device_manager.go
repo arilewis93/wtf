@@ -365,13 +365,24 @@ func (m *DeviceManager) deleteStoreRowsForJID(ctx context.Context, jid string) e
 // PurgeDevice cleanly logs out a device, removes its persisted records (store/keys),
 // deletes its chatstorage data, and removes it from the in-memory registry.
 func (m *DeviceManager) PurgeDevice(ctx context.Context, deviceID string) error {
+	_, err := m.PurgeDeviceReporting(ctx, deviceID)
+	return err
+}
+
+// unlinkFromWhatsApp asks WhatsApp to drop this linked device; tests replace it.
+var unlinkFromWhatsApp = (*whatsmeow.Client).Logout // WTF
+
+// PurgeDeviceReporting is PurgeDevice, and says whether WhatsApp confirmed the
+// logout (WTF). False means the phone may still list this server under Linked
+// devices, though everything here is gone.
+func (m *DeviceManager) PurgeDeviceReporting(ctx context.Context, deviceID string) (loggedOut bool, _ error) {
 	if deviceID == "" {
-		return fmt.Errorf("device id is required")
+		return false, fmt.Errorf("device id is required")
 	}
 
 	inst, resolvedID, err := m.resolveDeviceForPurge(deviceID)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	var firstErr error
@@ -390,7 +401,9 @@ func (m *DeviceManager) PurgeDevice(ctx context.Context, deviceID string) error 
 		inst.SetOnLoggedOut(nil)
 		// The WhatsApp unlink is best-effort: a dead/expired session may fail
 		// here, but that must not block local cleanup or fail the purge.
-		if err := cli.Logout(ctx); err != nil {
+		if err := unlinkFromWhatsApp(cli, ctx); err == nil {
+			loggedOut = true
+		} else {
 			logrus.WithError(err).Warnf("[DEVICE_MANAGER] remote unlink failed for device %s (best-effort)", resolvedID)
 		}
 		cli.Disconnect()
@@ -452,7 +465,7 @@ func (m *DeviceManager) PurgeDevice(ctx context.Context, deviceID string) error 
 	if firstErr == nil {
 		m.RemoveDevice(resolvedID)
 	}
-	return firstErr
+	return loggedOut, firstErr
 }
 
 // LogoutDeviceKeepSlot logs the device out of WhatsApp (clearing its session/keys)
@@ -460,13 +473,20 @@ func (m *DeviceManager) PurgeDevice(ctx context.Context, deviceID string) error 
 // and can be re-paired later under the same id. Unlike PurgeDevice, it does not remove
 // the device record. Removing the slot entirely is the job of RemoveDevice (DELETE).
 func (m *DeviceManager) LogoutDeviceKeepSlot(ctx context.Context, deviceID string) error {
+	_, err := m.LogoutDeviceReporting(ctx, deviceID)
+	return err
+}
+
+// LogoutDeviceReporting is LogoutDeviceKeepSlot, and says whether WhatsApp
+// confirmed the logout, as PurgeDeviceReporting does (WTF).
+func (m *DeviceManager) LogoutDeviceReporting(ctx context.Context, deviceID string) (loggedOut bool, _ error) {
 	if deviceID == "" {
-		return fmt.Errorf("device id is required")
+		return false, fmt.Errorf("device id is required")
 	}
 
 	inst, ok := m.GetDevice(deviceID)
 	if !ok || inst == nil {
-		return fmt.Errorf("device %s not found", deviceID)
+		return false, fmt.Errorf("device %s not found", deviceID)
 	}
 
 	if cli := inst.GetClient(); cli != nil {
@@ -477,14 +497,16 @@ func (m *DeviceManager) LogoutDeviceKeepSlot(ctx context.Context, deviceID strin
 		// The WhatsApp unlink is best-effort: a dead/expired session may fail
 		// here, but that must not block the local keep-slot cleanup below.
 		if cli.Store != nil && cli.Store.ID != nil {
-			if err := cli.Logout(ctx); err != nil {
+			if err := unlinkFromWhatsApp(cli, ctx); err == nil {
+				loggedOut = true
+			} else {
 				logrus.WithError(err).Warnf("[DEVICE_MANAGER] remote unlink failed for device %s (best-effort)", deviceID)
 			}
 		}
 		cli.Disconnect()
 	}
 
-	return m.keepSlotLogout(ctx, deviceID)
+	return loggedOut, m.keepSlotLogout(ctx, deviceID)
 }
 
 // keepSlotLogout is the shared "logout but keep the slot" cleanup used by both explicit

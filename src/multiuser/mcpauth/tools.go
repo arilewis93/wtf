@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/auth"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/store"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/web"
@@ -207,6 +208,15 @@ func fail(err error) *mcpg.CallToolResult {
 	return mcpg.NewToolResultError(somethingWentWrongMessage)
 }
 
+// unlinkedText says what an unlink did, and what is left to do by hand.
+func unlinkedText(id string, loggedOut bool) string {
+	if loggedOut {
+		return "Unlinked " + id + ". WhatsApp confirmed it."
+	}
+	return "Unlinked " + id + " here, and its data here is deleted, but WhatsApp did not confirm the logout. If the phone still lists " +
+		config.AppOs + " in WhatsApp under Settings, Linked devices, it has to be logged out there."
+}
+
 func ok(v any, text string) (*mcpg.CallToolResult, error) {
 	return mcpg.NewToolResultStructured(v, text), nil
 }
@@ -302,13 +312,15 @@ func (t tools) addNumberTools(s *server.MCPServer) {
 
 	s.AddTool(newTool(UnlinkNumberTool, "Unlink a number",
 		"Unlinks one of your numbers from this server and deletes its messages and media here, as Unlink on its row does. The WhatsApp "+
-			"account and the chats on the phone stay. This cannot be undone: linking again needs the phone.", destructive, deviceArg()),
+			"account and the chats on the phone stay. whatsapp_logged_out in the answer is false when WhatsApp did not confirm the logout: the person should then check "+
+			"Linked devices in WhatsApp on the phone. This cannot be undone: linking again needs the phone.", destructive, deviceArg()),
 		signedIn(func(ctx context.Context, _ *store.User, req mcpg.CallToolRequest) (*mcpg.CallToolResult, error) {
 			id := req.GetString("device_id", "")
-			if err := t.d.Devices.RemoveDevice(ctx, id); err != nil {
+			loggedOut, err := t.d.Devices.RemoveDevice(ctx, id)
+			if err != nil {
 				return fail(err), nil
 			}
-			return ok(map[string]any{"device_id": id, "unlinked": true}, "Unlinked "+id)
+			return ok(map[string]any{"device_id": id, "unlinked": true, "whatsapp_logged_out": loggedOut}, unlinkedText(id, loggedOut))
 		}))
 
 	s.AddTool(newTool(RenameNumberTool, "Rename a number",
@@ -594,10 +606,11 @@ func (t tools) addAdminTools(s *server.MCPServer) {
 		mcpg.WithString("device_id", mcpg.Required(), mcpg.Description("The number's device_id, from wtf_admin_list_users")),
 	), t.admin(func(ctx context.Context, u *store.User, req mcpg.CallToolRequest) (*mcpg.CallToolResult, error) {
 		id, dev := req.GetString("user_id", ""), req.GetString("device_id", "")
-		if err := t.d.AdminUnlinkNumber(ctx, u, id, dev); err != nil {
+		loggedOut, err := t.d.AdminUnlinkNumber(ctx, u, id, dev)
+		if err != nil {
 			return fail(err), nil
 		}
-		return ok(map[string]any{"user_id": id, "device_id": dev, "unlinked": true}, "Unlinked "+dev)
+		return ok(map[string]any{"user_id": id, "device_id": dev, "unlinked": true, "whatsapp_logged_out": loggedOut}, unlinkedText(dev, loggedOut))
 	}))
 
 	s.AddTool(newTool(AdminDeleteUserTool, "Delete a disabled user",

@@ -26,11 +26,16 @@ func mountAdminManage(app *fiber.App, d Deps) {
 		if err != nil {
 			return err
 		}
-		if err := d.AdminUnlinkNumber(c.Context(), caller, target.ID, c.Params("device")); err != nil {
+		linked := wasLinked(c.Context(), d, c.Params("device"))
+		loggedOut, err := d.AdminUnlinkNumber(c.Context(), caller, target.ID, c.Params("device"))
+		if err != nil {
 			if errors.Is(err, pkgError.ErrDeviceNotFound) {
 				return fiber.ErrNotFound
 			}
 			return err
+		}
+		if linked && !loggedOut {
+			return c.Redirect().Status(fiber.StatusSeeOther).To(strings.Replace(userRowURL(target), "#", "&unlink="+unlinkUnconfirmed+"#", 1))
 		}
 		return c.Redirect().Status(fiber.StatusSeeOther).To(userRowURL(target))
 	})

@@ -29,19 +29,19 @@ type fakeDevices struct {
 	removed map[string]bool
 }
 
-func (f *fakeDevices) RemoveDevice(_ context.Context, id string) error {
+func (f *fakeDevices) RemoveDevice(_ context.Context, id string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, id)
 	if f.fail[id] > 0 {
 		f.fail[id]--
-		return errors.New("whatsapp store busy")
+		return false, errors.New("whatsapp store busy")
 	}
 	if f.removed[id] {
-		return pkgError.ErrDeviceNotFound
+		return false, pkgError.ErrDeviceNotFound
 	}
 	f.removed[id] = true
-	return nil
+	return false, nil
 }
 
 func (f *fakeDevices) Calls() []string {

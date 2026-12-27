@@ -83,12 +83,12 @@ func (s *serviceDevice) AddDevice(ctx context.Context, deviceID string, webhook 
 	return &device, nil
 }
 
-func (s *serviceDevice) RemoveDevice(ctx context.Context, deviceID string) error {
+func (s *serviceDevice) RemoveDevice(ctx context.Context, deviceID string) (bool, error) {
 	if err := validations.ValidateDeviceID(ctx, deviceID); err != nil {
-		return err
+		return false, err
 	}
 	if s.manager == nil {
-		return fmt.Errorf("device manager not initialized")
+		return false, fmt.Errorf("device manager not initialized")
 	}
 	// Deleting a device fully purges it: logs it out of WhatsApp, clears its session
 	// and chat data, then removes the slot from the registry. (Logout, in contrast,
@@ -96,12 +96,13 @@ func (s *serviceDevice) RemoveDevice(ctx context.Context, deviceID string) error
 	// (an already-dead session must not block the delete), but failures of the LOCAL
 	// cleanup (chatstorage / store / keys rows) are surfaced: DELETE promises a real
 	// purge, so we propagate the error instead of masking it as success.
-	if err := s.manager.PurgeDevice(ctx, deviceID); err != nil {
+	loggedOut, err := s.manager.PurgeDeviceReporting(ctx, deviceID)
+	if err != nil {
 		if strings.Contains(err.Error(), "not found") {
-			return pkgError.ErrDeviceNotFound
+			return false, pkgError.ErrDeviceNotFound
 		}
 		logrus.WithError(err).Warnf("[DEVICE] purge for %s failed", deviceID)
-		return fmt.Errorf("purge device %s: %w", deviceID, err)
+		return false, fmt.Errorf("purge device %s: %w", deviceID, err)
 	}
 
 	var devices []domainDevice.Device
@@ -119,7 +120,7 @@ func (s *serviceDevice) RemoveDevice(ctx context.Context, deviceID string) error
 		},
 	}
 
-	return nil
+	return loggedOut, nil
 }
 
 func (s *serviceDevice) LoginDevice(ctx context.Context, deviceID string) (domainApp.LoginResponse, error) {
@@ -157,16 +158,17 @@ func (s *serviceDevice) LoginDeviceWithCode(ctx context.Context, deviceID string
 	return s.app.LoginWithCode(ctx, deviceID, phone)
 }
 
-func (s *serviceDevice) LogoutDevice(ctx context.Context, deviceID string) error {
+func (s *serviceDevice) LogoutDevice(ctx context.Context, deviceID string) (bool, error) {
 	if err := validations.ValidateDeviceID(ctx, deviceID); err != nil {
-		return err
+		return false, err
 	}
 	if s.manager == nil {
-		return fmt.Errorf("device manager not initialized")
+		return false, fmt.Errorf("device manager not initialized")
 	}
 
-	if err := s.manager.LogoutDeviceKeepSlot(ctx, deviceID); err != nil {
-		return err
+	loggedOut, err := s.manager.LogoutDeviceReporting(ctx, deviceID)
+	if err != nil {
+		return false, err
 	}
 
 	// Broadcast the logout so UI clients can refresh. The device slot is kept, so it
@@ -188,7 +190,7 @@ func (s *serviceDevice) LogoutDevice(ctx context.Context, deviceID string) error
 		},
 	}
 
-	return nil
+	return loggedOut, nil
 }
 
 func (s *serviceDevice) ReconnectDevice(_ context.Context, deviceID string) error {

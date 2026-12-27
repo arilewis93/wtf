@@ -52,9 +52,9 @@ func (s *sendOnlyUsecase) GetDevice(_ context.Context, id string) (*domainDevice
 func (s *sendOnlyUsecase) GetStatus(context.Context, string) (bool, bool, error) {
 	return true, true, nil
 }
-func (s *sendOnlyUsecase) RemoveDevice(_ context.Context, id string) error {
+func (s *sendOnlyUsecase) RemoveDevice(_ context.Context, id string) (bool, error) {
 	s.removed = id
-	return nil
+	return false, nil
 }
 
 func callDevices(t *testing.T, svc domainDevice.IDeviceUsecase, method, path, body string) (int, string, map[string]any) {

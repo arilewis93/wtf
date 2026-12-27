@@ -23,6 +23,7 @@ import (
 )
 
 type devStub struct {
+	waLoggedOut  bool // WhatsApp confirms a logout
 	devices      []domainDevice.Device
 	reconnectErr error
 	qrPath       string
@@ -53,7 +54,7 @@ func (s *devStub) AddDevice(_ context.Context, id string, _ *chatstorage.DeviceW
 	s.devices = append(s.devices, domainDevice.Device{ID: id})
 	return &domainDevice.Device{ID: id}, nil
 }
-func (s *devStub) RemoveDevice(context.Context, string) error { return nil }
+func (s *devStub) RemoveDevice(context.Context, string) (bool, error) { return s.waLoggedOut, nil }
 func (s *devStub) LoginDevice(context.Context, string) (domainApp.LoginResponse, error) {
 	s.loginCalls++
 	resp := domainApp.LoginResponse{ImagePath: s.qrPath, Duration: 20}
@@ -69,8 +70,8 @@ func (s *devStub) CurrentLoginAttempt(context.Context, string) (domainApp.LoginR
 func (s *devStub) LoginDeviceWithCode(context.Context, string, string) (string, error) {
 	return "ABCD-EFGH", nil
 }
-func (s *devStub) LogoutDevice(context.Context, string) error    { return nil }
-func (s *devStub) ReconnectDevice(context.Context, string) error { return s.reconnectErr }
+func (s *devStub) LogoutDevice(context.Context, string) (bool, error) { return false, nil }
+func (s *devStub) ReconnectDevice(context.Context, string) error      { return s.reconnectErr }
 func (s *devStub) GetStatus(context.Context, string) (bool, bool, error) {
 	return s.loggedIn, s.loggedIn, nil
 }
@@ -417,4 +418,50 @@ func TestReconnectingRowGivesUpAfterItsChecks(t *testing.T) {
 	_, body := e.do(t, req)
 	require.Contains(t, body, "Couldn't reconnect")
 	require.NotContains(t, body, "hx-trigger=\"load delay:3s\"", "stops checking")
+}
+
+// Unlinking always clears what is here, but only WhatsApp can say the phone
+// has let go. When it did not, the page says so and what to do.
+func TestUnlinkSaysWhenWhatsAppDidNotConfirm(t *testing.T) {
+	const doIt = "tap Settings, then Linked devices, and log out"
+	for _, tc := range []struct {
+		name            string
+		phone           string
+		signedOut, conf bool
+		notice          bool
+	}{
+		{"confirmed", "27825550199", false, true, false},
+		{"not confirmed", "27825550199", false, false, true},
+		{"never linked", "", false, false, false},
+		{"already signed out on the phone", "27825550199", true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &devStub{devices: []domainDevice.Device{{ID: "d_mine"}}, waLoggedOut: tc.conf}
+			e := withDevices(t, stub)
+			ctx := context.Background()
+			set := func(owner string) {
+				require.NoError(t, e.st.SetOwner(ctx, "d_mine", owner))
+				require.NoError(t, e.st.RecordIdentity(ctx, "d_mine", tc.phone, ""))
+				if tc.signedOut {
+					require.NoError(t, e.st.MarkSignedOut(ctx, "d_mine", tc.phone, ""))
+				}
+			}
+			admin, me := signedIn(t, e, "+27825550100")
+			set(me)
+			_, home := fetchPage(t, e, admin, "/")
+			require.NotContains(t, home, doIt)
+			resp, _ := postForm(t, e, admin, "/ui/devices/d_mine/unlink", url.Values{"csrf": {csrfFor(t, e, admin)}})
+			require.Equal(t, http.StatusSeeOther, resp.StatusCode)
+			_, page := fetchPage(t, e, admin, resp.Header.Get("Location"))
+			require.Equal(t, tc.notice, strings.Contains(page, doIt))
+
+			_, them := signedIn(t, e, "+27825550101")
+			set(them)
+			resp, _ = postForm(t, e, admin, "/admin/users/"+them+"/devices/d_mine/unlink", url.Values{"csrf": {csrfFor(t, e, admin)}})
+			require.Equal(t, http.StatusSeeOther, resp.StatusCode)
+			to, _, _ := strings.Cut(resp.Header.Get("Location"), "#")
+			_, page = fetchPage(t, e, admin, to)
+			require.Equal(t, tc.notice, strings.Contains(page, doIt))
+		})
+	}
 }

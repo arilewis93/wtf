@@ -38,7 +38,7 @@ type Deleter struct {
 	// done. The owner-scoped ScopedDevices is not used: a deleting user is
 	// already refused by it.
 	Devices interface {
-		RemoveDevice(ctx context.Context, deviceID string) error
+		RemoveDevice(ctx context.Context, deviceID string) (bool, error)
 	}
 
 	// Chats clears the slot's own chat storage partition even when the device
@@ -136,7 +136,7 @@ func (d *Deleter) Delete(ctx context.Context, userID string) error {
 		// record (device_owners.last_phone) still has it, so this is the
 		// one place left to recover it.
 		lastPhone, lastJID := lastKnownIdentity(ctx, d.Store, id)
-		if err := d.Devices.RemoveDevice(ctx, id); err != nil && !errors.Is(err, pkgError.ErrDeviceNotFound) {
+		if _, err := d.Devices.RemoveDevice(ctx, id); err != nil && !errors.Is(err, pkgError.ErrDeviceNotFound) {
 			return fmt.Errorf("remove device %s: %w", id, err)
 		}
 		if d.Chats != nil {

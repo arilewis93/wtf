@@ -122,14 +122,14 @@ func (handler *Device) AddDevice(c fiber.Ctx) error {
 
 func (handler *Device) RemoveDevice(c fiber.Ctx) error {
 	deviceID := pathDeviceID(c)
-	err := handler.Service.RemoveDevice(c.Context(), deviceID)
+	loggedOut, err := handler.Service.RemoveDevice(c.Context(), deviceID)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
 		Status:  200,
 		Code:    "SUCCESS",
 		Message: "Device removed",
-		Results: nil,
+		Results: map[string]any{"device_id": deviceID, "whatsapp_logged_out": loggedOut}, // WTF
 	})
 }
 
@@ -168,14 +168,14 @@ func (handler *Device) LoginDeviceWithCode(c fiber.Ctx) error {
 
 func (handler *Device) LogoutDevice(c fiber.Ctx) error {
 	deviceID := pathDeviceID(c)
-	err := handler.Service.LogoutDevice(c.Context(), deviceID)
+	loggedOut, err := handler.Service.LogoutDevice(c.Context(), deviceID)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
 		Status:  200,
 		Code:    "SUCCESS",
 		Message: "Logout requested",
-		Results: nil,
+		Results: map[string]any{"device_id": deviceID, "whatsapp_logged_out": loggedOut}, // WTF
 	})
 }
 

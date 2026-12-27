@@ -565,13 +565,13 @@ func (d Deps) AdminSetStatus(ctx context.Context, caller *store.User, targetID, 
 
 // AdminUnlinkNumber unlinks one of an account's numbers, through the same
 // owner-checked RemoveDevice the person's own Unlink uses.
-func (d Deps) AdminUnlinkNumber(ctx context.Context, caller *store.User, targetID, deviceID string) error {
+func (d Deps) AdminUnlinkNumber(ctx context.Context, caller *store.User, targetID, deviceID string) (loggedOut bool, err error) {
 	if err := d.CheckSuperadmin(caller); err != nil {
-		return err
+		return false, err
 	}
 	target, err := d.Store.UserByID(ctx, targetID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	return owners.RemoveDeviceAsAdmin(ctx, d.Devices, caller, target, deviceID)
 }

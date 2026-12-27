@@ -28,7 +28,7 @@ func AddSendOnly(ctx context.Context, svc IDeviceUsecase, deviceID string, webho
 		return nil, err
 	}
 	if err := svc.SetSendOnly(ctx, dev.ID, SendOnlyChange{On: true}); err != nil {
-		_ = svc.RemoveDevice(context.WithoutCancel(ctx), dev.ID)
+		_, _ = svc.RemoveDevice(context.WithoutCancel(ctx), dev.ID)
 		return nil, err
 	}
 	dev.SendOnly = true

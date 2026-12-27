@@ -167,7 +167,7 @@ func (s *ScopedDevices) AddDevice(ctx context.Context, _ string, webhook *chatst
 // cancelled. Failures are logged by device id only.
 func (s *ScopedDevices) rollbackAdd(ctx context.Context, id string) {
 	ctx = context.WithoutCancel(ctx)
-	if err := s.inner.RemoveDevice(ctx, id); err != nil && !errors.Is(err, pkgError.ErrDeviceNotFound) {
+	if _, err := s.inner.RemoveDevice(ctx, id); err != nil && !errors.Is(err, pkgError.ErrDeviceNotFound) {
 		logrus.WithError(err).Warnf("[WTF] rollback: could not remove half-created device %s", id)
 	}
 	if err := s.st.RemoveOwner(ctx, id); err != nil {
@@ -183,12 +183,13 @@ func (s *ScopedDevices) rollbackAdd(ctx context.Context, id string) {
 // without bound. That cleanup is best-effort and never blocks the unlink
 // itself (the person already lost the number; a disk problem must not trap
 // them with it still attached), but a failure is logged rather than silent.
-func (s *ScopedDevices) RemoveDevice(ctx context.Context, deviceID string) error {
+func (s *ScopedDevices) RemoveDevice(ctx context.Context, deviceID string) (bool, error) {
 	if err := s.own(ctx, deviceID); err != nil {
-		return err
+		return false, err
 	}
-	if err := s.inner.RemoveDevice(ctx, deviceID); err != nil && !errors.Is(err, pkgError.ErrDeviceNotFound) {
-		return err
+	loggedOut, err := s.inner.RemoveDevice(ctx, deviceID)
+	if err != nil && !errors.Is(err, pkgError.ErrDeviceNotFound) {
+		return false, err
 	}
 	u, _ := auth.UserFrom(ctx)
 	number := "" // kept in the audit line: the slot row that holds it is about to go
@@ -197,12 +198,12 @@ func (s *ScopedDevices) RemoveDevice(ctx context.Context, deviceID string) error
 	}
 	_ = s.st.Audit(ctx, store.AuditEvent{UserID: u.ID, ActorID: actorID(ctx), Action: "device_remove", DeviceID: deviceID, Detail: number})
 	if err := s.st.RemoveOwner(ctx, deviceID); err != nil {
-		return err
+		return loggedOut, err
 	}
 	if err := media.RemoveDevice(s.MediaRoot, deviceID); err != nil {
 		logrus.WithError(err).Warnf("[WTF] unlink: could not remove media for device %s", deviceID)
 	}
-	return nil
+	return loggedOut, nil
 }
 
 func actorID(ctx context.Context) string {
@@ -217,7 +218,7 @@ func actorID(ctx context.Context) string {
 // uses, with target as the acting user, so a device that is not target's is
 // ErrDeviceNotFound. The audit line names admin as the actor. The caller must
 // already have checked that admin is a superadmin.
-func RemoveDeviceAsAdmin(ctx context.Context, devices domainDevice.IDeviceUsecase, admin, target *store.User, deviceID string) error {
+func RemoveDeviceAsAdmin(ctx context.Context, devices domainDevice.IDeviceUsecase, admin, target *store.User, deviceID string) (bool, error) {
 	return devices.RemoveDevice(asAdmin(ctx, admin, target), deviceID)
 }
 
@@ -230,7 +231,7 @@ func RemoveAllDevicesAsAdmin(ctx context.Context, devices domainDevice.IDeviceUs
 	}
 	n := 0
 	for _, id := range ids {
-		if err := RemoveDeviceAsAdmin(ctx, devices, admin, target, id); err != nil {
+		if _, err := RemoveDeviceAsAdmin(ctx, devices, admin, target, id); err != nil {
 			return n, err
 		}
 		n++
@@ -296,9 +297,9 @@ func (s *ScopedDevices) touchLinkAttempt(ctx context.Context, id string) {
 	}
 }
 
-func (s *ScopedDevices) LogoutDevice(ctx context.Context, id string) error {
+func (s *ScopedDevices) LogoutDevice(ctx context.Context, id string) (bool, error) {
 	if err := s.own(ctx, id); err != nil {
-		return err
+		return false, err
 	}
 	return s.inner.LogoutDevice(ctx, id)
 }

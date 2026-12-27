@@ -74,6 +74,22 @@ func TestLinkDialogOffersSendOnly(t *testing.T) {
 	require.NotContains(t, body, "checked")
 }
 
+// The list behind the dialog shows the mark at once; a number just reserved has
+// no row there yet (app.js sends row only when there is one).
+func TestTickingSendOnlyRedrawsTheRowBehind(t *testing.T) {
+	e, _, ck, csrf := sendOnlyEnv(t)
+	on := url.Values{"send_only": {"1"}, "row": {"1"}}
+	body := htmxPost(t, e, ck, csrf, "/ui/devices/d_slot/send-only", on)
+	require.Contains(t, body, `id="row-d_slot" hx-swap-oob="true"`)
+	require.Contains(t, body, `<span class="tag">Send only</span>`)
+	require.NotContains(t, body, "/row?n=", "nothing is being reconnected, so the row does not poll")
+	on.Del("row")
+	require.NotContains(t, htmxPost(t, e, ck, csrf, "/ui/devices/d_slot/send-only", on), `id="row-d_slot"`)
+	// A linked number's row goes with its own confirm dialog, drawn by the page.
+	require.NotContains(t, htmxPost(t, e, ck, csrf, "/ui/devices/d_work/send-only",
+		url.Values{"send_only": {"1"}, "confirm_delete": {"1"}, "row": {"1"}}), `id="row-d_work"`)
+}
+
 func TestLinkDialogAsksBeforeDeleting(t *testing.T) {
 	e, stub, ck, csrf := sendOnlyEnv(t)
 	stub.stored["d_slot"] = true // linked before, signed out since

@@ -176,7 +176,7 @@ func (d Deps) StartLinking(ctx context.Context, sendOnly bool) (string, error) {
 // nothing, while something is stored for the number and confirm is false.
 func (d Deps) SetNumberSendOnly(ctx context.Context, deviceID string, on, confirm bool) error {
 	err := d.Devices.SetSendOnly(ctx, deviceID, domainDevice.SendOnlyChange{On: on, ConfirmDelete: confirm})
-	if errors.Is(err, pkgError.ErrSendOnlyServiceNumber) {
+	if errors.Is(err, pkgError.ErrSendOnlyServiceNumber) || errors.Is(err, pkgError.ErrSendOnlyNumberInUse) {
 		return refuse(err.Error())
 	}
 	return err

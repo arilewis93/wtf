@@ -183,6 +183,14 @@ func mountDevices(app *fiber.App, d Deps) {
 		if r != nil {
 			data["Error"] = r.Msg
 		}
+		if c.FormValue("row") == "1" && dev.PhoneNumber == "" {
+			row, err := deviceRowData(c, d, id, 0)
+			if err != nil {
+				return err
+			}
+			delete(row, "Checking") // unlinked, not reconnecting: nothing to poll for
+			data["Row"] = row
+		}
 		return d.render(c, fiber.StatusOK, "send_only_choice.html", "", data)
 	})
 

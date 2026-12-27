@@ -482,6 +482,8 @@ main:focus { outline: none; }
   .rows-flush .row { padding-inline: var(--s-4); }
   .row-main { flex: 1 1 0; }
   .row-sub { white-space: normal; }
+  /* A tag may land on a line of its own under the name: no indent there. */
+  .row-title .tag { margin-left: 0; margin-right: var(--s-2); }
   .row-sub-part { display: block; }
   .row-sub-part + .row-sub-part::before { content: none; }
   .row-actions { width: 100%; padding-left: calc(40px + var(--s-3)); justify-content: flex-start; }
@@ -939,6 +941,7 @@ main:focus { outline: none; }
 .check-title { font-weight: var(--weight-medium); }
 .check-hint { color: var(--ink-3); font-size: var(--text-sm); }
 .send-only-choice { display: flex; flex-direction: column; gap: var(--s-2); width: 100%; }
+.send-only-choice .form-error[hidden] { display: none; }
 .send-only-ask p { margin: 0 0 var(--s-2); }
 /* A quiet line at the foot of a page (how long messages are kept). */
 .page-note { display: flex; align-items: center; gap: var(--s-2); margin: var(--s-6) 0 0; color: var(--ink-3); font-size: var(--text-sm); }

@@ -86,17 +86,19 @@
 {{/* send_only_choice is the link dialog's Send only checkbox. It saves the
      moment it is ticked, so it is in force before the phone finishes linking,
      and is redrawn from what was saved. Ask: something is already stored for
-     the number, so the person says yes to deleting it first. */}}
-{{define "send_only_choice.html"}}{{template "send_only_choice" (dict "ID" .Data.ID "On" .Data.On "Ask" .Data.Ask "Error" .Data.Error "CSRF" .CSRF)}}{{end}}
+     the number, so the person says yes to deleting it first. Row: the
+     number's row in the list behind, redrawn. */}}
+{{define "send_only_choice.html"}}{{template "send_only_choice" (dict "ID" .Data.ID "On" .Data.On "Ask" .Data.Ask "Error" .Data.Error "CSRF" .CSRF)}}
+{{with .Data.Row}}{{template "device_row" (dict "D" .D "N" .N "CSRF" $.CSRF "IsAdmin" .IsAdmin "ServiceID" .ServiceID "OOB" true)}}{{end}}{{end}}
 {{define "send_only_choice"}}
-<div class="send-only-choice" hx-target="this" hx-swap="outerHTML" hx-headers='{"X-CSRF-Token":"{{.CSRF}}"}'>
+<div class="send-only-choice" data-row="row-{{.ID}}" hx-target="this" hx-swap="outerHTML" hx-headers='{"X-CSRF-Token":"{{.CSRF}}"}'>
   <label class="check check-box"><input type="checkbox" id="send-only-{{.ID}}" name="send_only" value="1"{{if .On}} checked{{end}} aria-describedby="send-only-hint-{{.ID}}"
     hx-post="/ui/devices/{{.ID}}/send-only" hx-disabled-elt="this"><span class="check-text"><span class="check-title">Send only</span>
     <span class="check-hint" id="send-only-hint-{{.ID}}">Send from this number without its messages, chats and media being kept here.</span></span></label>
   {{if .Ask}}
   {{template "send_only_ask" .}}
   {{end}}
-  {{if .Error}}<p class="form-error" role="alert">{{.Error}}</p>{{end}}
+  <p class="form-error" role="alert"{{if not .Error}} data-save-failed hidden{{end}}>{{or .Error "That wasn't saved. Try again."}}</p>
 </div>
 {{end}}
 

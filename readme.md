@@ -66,7 +66,10 @@ already says `logged_in` while a link is being checked.
 
 **While starting**: if the saved numbers could not be loaded, a call about one
 that is missing answers 503 `DEVICES_LOADING`, not 404, and `/health` answers
-503 as well.
+503 as well. When only one saved number cannot be read, `/health` stays 200 and
+the others work. That one is listed as `disconnected`, everything else about it
+answers 503 `DEVICES_LOADING`, and the log names its id: repair its row in
+`devices` and restart.
 
 **Preview cards**: `link_preview: true` on `POST /send/message` adds a card for
 the first link in the text. The text is not changed, and the message goes out
@@ -74,6 +77,11 @@ without a card if none can be made within 4 seconds, if the text is over 64 KB
 or the link over 2048 characters. A page's picture is left out of a card, here
 and on `/send/link`, when it is over 5 megapixels. Pictures you send are not
 held to that.
+
+**Large pictures**: a picture is measured before it is opened. One that would
+need more than 384 MB of memory is refused with 400 `VALIDATION_ERROR`; phone
+photos of 48 megapixels are fine. As a document it is still sent, without a
+thumbnail. Pictures that do not fit in that together wait for each other.
 
 **Media tools**: ffmpeg and the sticker tools open only ordinary media files
 (never a playlist), get 30 seconds to read a file and 2 minutes to convert one,

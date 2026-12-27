@@ -86,6 +86,7 @@ func TestOrdinaryMediaStillConverts(t *testing.T) {
 	for name, args := range map[string][]string{
 		"b.mp3": sound, "b.m4a": sound, "b.ogg": append(sound, "-c:a", "libopus"), "b.wav": sound, "b.flac": sound, "b.aac": sound,
 		"b.webm": append(sound, "-c:a", "libopus"), "b.wma": sound,
+		"b.caf": sound, "b.aiff": sound,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

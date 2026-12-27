@@ -327,7 +327,13 @@ func ErrorHandler(d Deps) fiber.ErrorHandler {
 		} else {
 			logrus.WithError(err).Errorf("[WTF] unhandled on %s", c.Path())
 		}
-		if IsMachinePath(c.Path()) || c.Get(fiber.HeaderAuthorization) != "" {
+		// The server gave up while reading this request, a form cut off half way for
+		// one, and with it goes all that says who sent it: a program, most likely.
+		unread := len(c.Request().Header.Host()) == 0
+		if unread && code == fiber.StatusBadRequest {
+			msg = "send the body as valid JSON or as a form"
+		}
+		if unread || IsMachinePath(c.Path()) || c.Get(fiber.HeaderAuthorization) != "" {
 			return c.Status(code).JSON(fiber.Map{"status": code, "code": errorCode(code), "message": msg})
 		}
 		return d.render(c, code, "error.html", "Error", map[string]any{"Message": msg, "Code": code})
@@ -369,6 +375,8 @@ func humanAgo(t *time.Time) string {
 // errorCode names a refusal the router itself gives.
 func errorCode(status int) string {
 	switch status {
+	case fiber.StatusBadRequest:
+		return "BAD_REQUEST"
 	case fiber.StatusNotFound:
 		return "NOT_FOUND"
 	case fiber.StatusMethodNotAllowed:

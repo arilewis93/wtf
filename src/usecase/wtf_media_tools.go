@@ -17,7 +17,7 @@ var ( // tests shorten them
 )
 
 const (
-	mediaInputs = "mov,matroska,webm,avi,asf,flv,mpegts,mpeg,ogg,mp3,aac,amr,flac,wav,w64,gif"
+	mediaInputs = "mov,matroska,webm,avi,asf,flv,mpegts,mpeg,ogg,mp3,aac,amr,flac,wav,w64,caf,aiff,gif"
 	// stickerInputs is for the PNG written here just before.
 	stickerInputs = "image2,png_pipe"
 )

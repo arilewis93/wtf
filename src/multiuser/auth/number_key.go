@@ -211,6 +211,9 @@ const (
 func judgeBody(c fiber.Ctx, own string) bodyVerdict {
 	raw := c.Request().Body()
 	if len(raw) == 0 {
+		if c.Method() == fiber.MethodPost { // a send with nothing to send, or cut off on the way
+			return bodyUnreadable
+		}
 		return bodyFine
 	}
 	if len(c.Request().Header.ContentEncoding()) > 0 {

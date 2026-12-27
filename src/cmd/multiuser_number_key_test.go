@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -23,6 +24,7 @@ import (
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	uimcp "github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp"
 	"github.com/gofiber/fiber/v3"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.mau.fi/whatsmeow"
 	wmstore "go.mau.fi/whatsmeow/store"
@@ -538,6 +540,68 @@ func TestEveryRefusalOnTheKeysRoutesCarriesACode(t *testing.T) {
 	check(405, "METHOD_NOT_ALLOWED", x.full, "GET", "/api-keys/current", "X-Device-Id", "d_alice")
 	// A program that names a path wrong still gets no web page.
 	check(404, "NOT_FOUND", x.full, "GET", "/device/d_alice", "X-Device-Id", "d_alice")
+}
+
+// A body that is missing or was cut off on the way is told apart from everything
+// else a send can go wrong with, and in JSON.
+func TestABodyThatIsEmptyOrCutOffIsABadRequest(t *testing.T) {
+	x := newNumberKeyApp(t)
+	const multi = "multipart/form-data; boundary=XX"
+	whole := "--XX\r\nContent-Disposition: form-data; name=\"phone\"\r\n\r\n27821234567\r\n" +
+		"--XX\r\nContent-Disposition: form-data; name=\"image\"; filename=\"a.png\"\r\nContent-Type: image/png\r\n\r\nPNGDATA\r\n--XX--\r\n"
+	bad := [][2]string{{"", ""}, {jsonType, ""}, {formType, ""}, {multi, ""}, {jsonType, `{"phone":"2782`}, {"multipart/form-data", whole},
+		{jsonType, "  "}}
+	// A form is read before any route: only a real connection shows what a
+	// client then gets.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	go func() { _ = x.app.Listener(ln, fiber.ListenConfig{DisableStartupMessage: true}) }()
+	t.Cleanup(func() { _ = x.app.Shutdown() })
+	overTheWire := func(path, body string) (int, map[string]any, string) {
+		req, err := http.NewRequest("POST", "http://"+ln.Addr().String()+path, strings.NewReader(body))
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer "+x.key)
+		req.Header.Set("Content-Type", multi)
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		out := map[string]any{}
+		_ = json.Unmarshal(raw, &out)
+		return resp.StatusCode, out, string(raw)
+	}
+	// Cut off between two fields it reads as a shorter form, and the send then
+	// asks for what is missing.
+	for _, path := range []string{"/send/message", "/send/image"} {
+		for _, cut := range []int{1, 4, 60, 170, len(whole) - 17, len(whole) - 8} {
+			status, body, raw := overTheWire(path, whole[:cut])
+			assert.Equal(t, 400, status, "%s %d: %s", path, cut, raw)
+			assert.Equal(t, "BAD_REQUEST", body["code"], "%s %d: %s", path, cut, raw)
+			assert.Equal(t, "send the body as valid JSON or as a form", body["message"], "%s %d", path, cut)
+		}
+	}
+	require.Empty(t, x.sent.devices)
+	status, _, raw := overTheWire("/send/image", whole)
+	require.Equal(t, 200, status, raw)
+	x.sent.devices = nil
+	for _, path := range []string{"/send/message", "/send/image", "/send/link"} {
+		for _, b := range bad {
+			status, body := x.do(x.key, "POST", path, b[0], b[1])
+			assert.Equal(t, 400, status, "%s %q: %v", path, b, body)
+			assert.Equal(t, "BAD_REQUEST", body["code"], "%s %q", path, b)
+			require.NotEmpty(t, body["message"])
+		}
+	}
+	require.Empty(t, x.sent.devices)
+	status, body := x.do(x.key, "POST", "/send/image", multi, whole)
+	require.Equal(t, 200, status, body)
+	// The rest have no body to send.
+	for _, path := range []string{"/devices", "/devices/d_alice", "/devices/d_alice/status", "/user/check?phone=1"} {
+		status, body := x.do(x.key, "GET", path, "", "")
+		require.Equal(t, 200, status, "%s: %v", path, body)
+	}
+	status, body = x.do(x.key, "DELETE", "/api-keys/current", "", "")
+	require.Equal(t, 200, status, body)
 }
 
 // While the saved numbers are not loaded, one that is missing is not gone: a

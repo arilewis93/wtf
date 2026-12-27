@@ -94,7 +94,7 @@
 <div class="send-only-choice" data-row="row-{{.ID}}" hx-target="this" hx-swap="outerHTML" hx-headers='{"X-CSRF-Token":"{{.CSRF}}"}'>
   <label class="check check-box"><input type="checkbox" id="send-only-box-{{.ID}}" name="send_only" value="1"{{if .On}} checked{{end}} aria-describedby="send-only-hint-{{.ID}}"
     hx-post="/ui/devices/{{.ID}}/send-only" hx-disabled-elt="this"><span class="check-text"><span class="check-title">Send only</span>
-    <span class="check-hint" id="send-only-hint-{{.ID}}">Send from this number without its messages, chats and media being kept here.</span></span></label>
+    <span class="check-hint" id="send-only-hint-{{.ID}}">Its messages, chats and media aren't kept here. Contact names, and who each message was with (not its text), still are.</span></span></label>
   {{if .Ask}}
   {{template "send_only_ask" .}}
   {{end}}

@@ -342,7 +342,7 @@ func (t tools) addNumberTools(s *server.MCPServer) {
 		}
 		text := "Send only is off: messages of " + id + " are kept here from now on"
 		if on {
-			text = "Send only is on: nothing of " + id + " is kept here"
+			text = "Send only is on: messages, chats and media of " + id + " are not kept here"
 		}
 		return ok(map[string]any{"device_id": id, "send_only": on}, text)
 	}))

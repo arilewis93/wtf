@@ -1016,8 +1016,8 @@ app.post('/webhook', async (req, res) => {
 
 ## Media Messages
 
-In multi-user mode (WTF) downloaded files are in their number's own folder: the paths below read
-`statics/media/<device id>/...` instead of `statics/media/...`.
+In multi-user mode (WTF) automatic download is always off, so media arrives as the object with the URL.
+Fetch the file with `GET /message/{message_id}/download`.
 
 ### Image Message
 

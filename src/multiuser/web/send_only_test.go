@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/owners"
@@ -170,4 +171,26 @@ func TestSendOnlyIDsDoNotClashOnOnePage(t *testing.T) {
 		seen[m[1]] = true
 	}
 	require.NotEmpty(t, seen)
+}
+
+func TestChoosingTheSigninNumberWaitsForASendOnlyChange(t *testing.T) {
+	e, stub, ck, csrf := sendOnlyEnv(t)
+	owners.SigninNumberMu.Lock()
+	done := make(chan int, 1)
+	go func() {
+		resp, _ := submitForm(t, e, ck, csrf, "/admin/settings/service-number", url.Values{"device_id": {"d_work"}})
+		done <- resp.StatusCode
+	}()
+	select {
+	case <-done:
+		owners.SigninNumberMu.Unlock()
+		t.Fatal("chosen while a number was being made send only")
+	case <-time.After(300 * time.Millisecond):
+	}
+	require.NoError(t, stub.SetSendOnly(context.Background(), "d_work", domainDevice.SendOnlyChange{On: true, ConfirmDelete: true}))
+	owners.SigninNumberMu.Unlock()
+	require.Equal(t, http.StatusBadRequest, <-done)
+	id, _, err := e.st.Setting(context.Background(), store.SettingServiceDeviceID)
+	require.NoError(t, err)
+	require.Empty(t, id)
 }

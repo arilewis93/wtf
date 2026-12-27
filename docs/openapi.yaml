@@ -740,8 +740,10 @@ paths:
         - device
       summary: Turn send only on or off for a number (WTF)
       description: >-
-        A send-only number sends as usual, scheduled sends included, and nothing it says
-        or receives is stored, forwarded or logged. Turning it on deletes the messages,
+        A send-only number sends as usual, scheduled sends included (scheduled forwards end
+        as failed), and nothing it says or receives is stored, forwarded or logged. Contact
+        names, message ids, their chat and sender, and keys do stay in the WhatsApp
+        library's own store. The setting applies to every link the account has of the number. Turning it on deletes the messages,
         chats, reactions, edits, polls, history files and (in multi-user mode) media
         stored for the number, and the text of its finished scheduled sends. Pending
         scheduled sends stay. While something is stored, the call answers 409
@@ -2297,6 +2299,13 @@ paths:
                   type: string
                   example: '6289685024051@s.whatsapp.net'
                   description: Phone number with country code
+                sender:
+                  type: string
+                  example: '6289685024051'
+                  description: >-
+                    Phone number or JID of the person who sent the message (WTF). Needed only when
+                    no copy of it is stored here. A send-only number needs it for every message it
+                    did not send itself in the last three days.
       responses:
         '200':
           description: OK
@@ -2310,6 +2319,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          description: The number is send only, the message is not one it is known to have sent, and no sender was given (SEND_ONLY, WTF)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorSendOnly'
         '500':
           description: Internal Server Error
           content:
@@ -2387,6 +2402,13 @@ paths:
                   type: string
                   example: "🙏"
                   description: Emoji to react
+                sender:
+                  type: string
+                  example: '6289685024051'
+                  description: >-
+                    Phone number or JID of the person who sent the message (WTF). Needed only when
+                    no copy of it is stored here. A send-only number needs it for every message it
+                    did not send itself in the last three days.
       responses:
         '200':
           description: OK
@@ -2400,6 +2422,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          description: The number is send only, the message is not one it is known to have sent, and no sender was given (SEND_ONLY, WTF)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorSendOnly'
         '500':
           description: Internal Server Error
           content:
@@ -2454,6 +2482,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          description: The number is send only and is not known to have sent that message in the last three days (SEND_ONLY, WTF)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorSendOnly'
         '500':
           description: Internal Server Error
           content:
@@ -5566,7 +5600,7 @@ components:
           enum: [SEND_ONLY, SEND_ONLY_CONFIRM_DELETE, SEND_ONLY_SERVICE_NUMBER, SEND_ONLY_NUMBER_IN_USE]
           description: >-
             SEND_ONLY: the request reads, or acts on a stored copy of, messages the number
-            does not keep. SEND_ONLY_CONFIRM_DELETE: turning it on would delete what is
+            does not keep, or a message it is not known to have sent. SEND_ONLY_CONFIRM_DELETE: turning it on would delete what is
             stored; send confirm_delete true. SEND_ONLY_SERVICE_NUMBER: the sign-in number
             cannot be send only. SEND_ONLY_NUMBER_IN_USE: another account has the same
             number linked.

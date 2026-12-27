@@ -50,7 +50,10 @@ How the tools are built:
 For a send-only number, every tool and route that reads messages (chats,
 messages, media, older history, channel messages, forward, played) answers
 "This number is send only: its chats, messages and media are not kept here."
-(REST: 409 `SEND_ONLY`), not an empty list.
+(REST: 409 `SEND_ONLY`), not an empty list. Deleting for everyone or reacting
+to a message it did not send itself in the last three days needs `sender`
+(`whatsapp_message`, REST body field), or gets the same code; so does editing
+one, for which there is no way round.
 
 ## My account (read-only on MCP)
 

@@ -87,7 +87,16 @@ func (e WaReachoutTimelockError) StatusCode() int {
 	return http.StatusTooManyRequests
 }
 
+// LookupFailedError says WhatsApp gave no answer about a number (WTF). It must
+// never be read as "not on WhatsApp".
+type LookupFailedError string
+
+func (e LookupFailedError) Error() string   { return string(e) }
+func (e LookupFailedError) ErrCode() string { return "LOOKUP_FAILED" }
+func (e LookupFailedError) StatusCode() int { return http.StatusBadGateway }
+
 const (
+	ErrLookupFailed       = LookupFailedError("WhatsApp did not answer whether this number uses it. Try again.")
 	ErrUserNotRegistered  = InvalidJID("user is not registered")
 	ErrWaCLI              = WaCliError("your WhatsApp CLI is invalid or empty")
 	ErrWaReachoutTimelock = WaReachoutTimelockError("WhatsApp rejected this send with error 463 (reach-out timelock). This is WhatsApp's server-side anti-spam restriction on starting new chats and cannot be bypassed by the API. It usually means there is no prior conversation with this recipient, or the sending account is temporarily restricted from reaching new contacts. To get through: ask the recipient to message you first, reply within an already-established conversation, or open and send the chat once from the phone linked to this session, then reduce your sending rate and wait for the restriction to clear. Newly-linked or low-activity numbers are affected most.")

@@ -393,11 +393,14 @@ func (service serviceUser) IsOnWhatsApp(ctx context.Context, request domainUser.
 	}
 	utils.MustLogin(client)
 
-	utils.SanitizePhone(&request.Phone)
+	return lookUpNumber(client, request.Phone)
+}
 
-	response.IsOnWhatsApp = utils.IsOnWhatsapp(client, request.Phone)
-
-	return response, nil
+// lookUpNumber asks WhatsApp about phone; no answer is an error (WTF).
+func lookUpNumber(client *whatsmeow.Client, phone string) (response domainUser.CheckResponse, err error) {
+	utils.SanitizePhone(&phone)
+	response.IsOnWhatsApp, err = utils.IsOnWhatsapp(client, phone)
+	return response, err
 }
 
 func (service serviceUser) BusinessProfile(ctx context.Context, request domainUser.BusinessProfileRequest) (response domainUser.BusinessProfileResponse, err error) {

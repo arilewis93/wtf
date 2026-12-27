@@ -303,7 +303,11 @@ func (service serviceGroup) participantToJID(ctx context.Context, participants [
 	for _, participant := range participants {
 		formattedParticipant := participant + config.WhatsappTypeUser
 
-		if !utils.IsOnWhatsapp(client, formattedParticipant) {
+		on, err := utils.IsOnWhatsapp(client, formattedParticipant)
+		if err != nil {
+			return nil, err
+		}
+		if !on {
 			return nil, pkgError.ErrUserNotRegistered
 		}
 

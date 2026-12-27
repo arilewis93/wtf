@@ -28,6 +28,9 @@ type IDeviceUsecase interface {
 	LogoutDevice(ctx context.Context, deviceID string) error
 	ReconnectDevice(ctx context.Context, deviceID string) error
 	GetStatus(ctx context.Context, deviceID string) (isConnected bool, isLoggedIn bool, err error)
+	// WTF: SetSendOnly turns "send only" on (deleting what is stored for the
+	// number, once confirmed) or off.
+	SetSendOnly(ctx context.Context, deviceID string, change SendOnlyChange) error
 	// SetDeviceWebhook sets the webhook URL for a specific device.
 	SetDeviceWebhook(ctx context.Context, deviceID string, webhookURL string) error
 	// GetDeviceWebhook retrieves the webhook URL for a specific device.

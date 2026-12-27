@@ -17,6 +17,7 @@ import (
 	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/auth"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/owners"
+	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/require"
 )
@@ -32,8 +33,10 @@ type devStub struct {
 	// qr.png route's own resume-instead-of-restart logic (see
 	// TestQRPollResumesTheRunningLoginInsteadOfRestartingIt) without a real
 	// DeviceInstance/whatsmeow client.
-	loginCalls int
-	attempt    *domainApp.LoginResponse
+	loginCalls  int
+	stored      map[string]bool // devices with messages kept
+	sendOnlyErr error
+	attempt     *domainApp.LoginResponse
 }
 
 func (s *devStub) ListDevices(context.Context) ([]domainDevice.Device, error) { return s.devices, nil }
@@ -70,6 +73,20 @@ func (s *devStub) LogoutDevice(context.Context, string) error    { return nil }
 func (s *devStub) ReconnectDevice(context.Context, string) error { return s.reconnectErr }
 func (s *devStub) GetStatus(context.Context, string) (bool, bool, error) {
 	return s.loggedIn, s.loggedIn, nil
+}
+func (s *devStub) SetSendOnly(_ context.Context, id string, ch domainDevice.SendOnlyChange) error {
+	if s.sendOnlyErr != nil {
+		return s.sendOnlyErr
+	}
+	if ch.On && s.stored[id] && !ch.ConfirmDelete {
+		return pkgError.ErrSendOnlyConfirmDelete
+	}
+	for i := range s.devices {
+		if s.devices[i].ID == id {
+			s.devices[i].SendOnly = ch.On
+		}
+	}
+	return nil
 }
 func (s *devStub) SetDeviceWebhook(context.Context, string, string) error   { return nil }
 func (s *devStub) GetDeviceWebhook(context.Context, string) (string, error) { return "", nil }

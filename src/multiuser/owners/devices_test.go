@@ -59,6 +59,10 @@ func (s *innerStub) GetStatus(_ context.Context, id string) (bool, bool, error) 
 	s.touched = append(s.touched, id)
 	return true, true, nil
 }
+func (s *innerStub) SetSendOnly(_ context.Context, id string, _ domainDevice.SendOnlyChange) error {
+	s.touched = append(s.touched, id)
+	return nil
+}
 func (s *innerStub) SetDeviceWebhook(_ context.Context, id, _ string) error {
 	s.touched = append(s.touched, id)
 	return nil
@@ -88,14 +92,17 @@ func TestScopedDevicesIsolation(t *testing.T) {
 	require.Len(t, list, 2)
 
 	calls := map[string]func() error{
-		"GetDevice":              func() error { _, err := svc.GetDevice(ctxA, "d_b1"); return err },
-		"RemoveDevice":           func() error { return svc.RemoveDevice(ctxA, "d_b1") },
-		"LoginDevice":            func() error { _, err := svc.LoginDevice(ctxA, "d_b1"); return err },
-		"CurrentLoginAttempt":    func() error { _, _, err := svc.CurrentLoginAttempt(ctxA, "d_b1"); return err },
-		"LoginDeviceWithCode":    func() error { _, err := svc.LoginDeviceWithCode(ctxA, "d_b1", "123"); return err },
-		"LogoutDevice":           func() error { return svc.LogoutDevice(ctxA, "d_b1") },
-		"ReconnectDevice":        func() error { return svc.ReconnectDevice(ctxA, "d_b1") },
-		"GetStatus":              func() error { _, _, err := svc.GetStatus(ctxA, "d_b1"); return err },
+		"GetDevice":           func() error { _, err := svc.GetDevice(ctxA, "d_b1"); return err },
+		"RemoveDevice":        func() error { return svc.RemoveDevice(ctxA, "d_b1") },
+		"LoginDevice":         func() error { _, err := svc.LoginDevice(ctxA, "d_b1"); return err },
+		"CurrentLoginAttempt": func() error { _, _, err := svc.CurrentLoginAttempt(ctxA, "d_b1"); return err },
+		"LoginDeviceWithCode": func() error { _, err := svc.LoginDeviceWithCode(ctxA, "d_b1", "123"); return err },
+		"LogoutDevice":        func() error { return svc.LogoutDevice(ctxA, "d_b1") },
+		"ReconnectDevice":     func() error { return svc.ReconnectDevice(ctxA, "d_b1") },
+		"GetStatus":           func() error { _, _, err := svc.GetStatus(ctxA, "d_b1"); return err },
+		"SetSendOnly": func() error {
+			return svc.SetSendOnly(ctxA, "d_b1", domainDevice.SendOnlyChange{On: true, ConfirmDelete: true})
+		},
 		"SetDeviceWebhook":       func() error { return svc.SetDeviceWebhook(ctxA, "d_b1", "https://x") },
 		"GetDeviceWebhook":       func() error { _, err := svc.GetDeviceWebhook(ctxA, "d_b1"); return err },
 		"SetDeviceWebhookConfig": func() error { return svc.SetDeviceWebhookConfig(ctxA, "d_b1", nil) },

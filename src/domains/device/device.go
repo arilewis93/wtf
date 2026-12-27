@@ -23,4 +23,7 @@ type Device struct {
 	CreatedAt   time.Time   `json:"created_at"`
 	// WTF: the owner's own name for the number (multi-user only; empty upstream).
 	Label string `json:"label,omitempty"`
+	// WTF: the number sends but nothing it says or receives is stored or
+	// forwarded. Always present, so a client can tell "off" from an older server.
+	SendOnly bool `json:"send_only"`
 }

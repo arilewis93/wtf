@@ -370,6 +370,7 @@ func convertInstance(inst *whatsapp.DeviceInstance) domainDevice.Device {
 		State:       state,
 		JID:         inst.JID(),
 		CreatedAt:   inst.CreatedAt(),
+		SendOnly:    whatsapp.SendOnly(inst), // WTF
 	}
 }
 

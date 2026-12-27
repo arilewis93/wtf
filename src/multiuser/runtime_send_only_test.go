@@ -14,7 +14,9 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/auth"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/owners"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/store"
+	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/websocket"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/usecase"
@@ -490,4 +492,86 @@ func TestAStartNeverLogsOutTheSigninNumber(t *testing.T) {
 	require.NoError(t, b.rt.Store.AcceptLink(context.Background(), signin, ""))
 	b.restart(t)
 	require.Equal(t, linkPhone+"@s.whatsapp.net", b.state(t, b.ann, signin).JID)
+}
+
+// Ben's slot has moved on to another number, but what he was sent on the first
+// one is still his: Ann, who has that number now, must not delete it.
+func TestSendOnlyLeavesTheMessagesOfAnEarlierHolderWhoMovedOn(t *testing.T) {
+	b := newLinkBench(t)
+	const next = "27825550178"
+	bens := b.slot(t, b.ben, false)
+	require.True(t, b.link(t, bens, linkPhone))
+	b.message(t, "m1", linkPhone)
+	require.NoError(t, errOf(b.rt.Devices.LogoutDevice(as(b.ben), bens)))
+	b.message(t, "m1", linkPhone) // a log out here clears them, one on the phone does not
+	require.True(t, b.link(t, bens, next))
+
+	anns := b.slot(t, b.ann, false)
+	require.True(t, b.link(t, anns, linkPhone))
+	require.NoError(t, b.rt.Devices.SetSendOnly(as(b.ann), anns, domainDevice.SendOnlyChange{On: true, ConfirmDelete: true}))
+	require.True(t, b.sendOnly(t, anns))
+	require.Equal(t, 1, b.kept(t, linkPhone))
+
+	// The same when the slot was send only before it was linked.
+	require.NoError(t, errOf(b.rt.Devices.LogoutDevice(as(b.ann), anns)))
+	b.message(t, "m1", linkPhone)
+	kept := b.kept(t, linkPhone)
+	require.True(t, b.link(t, b.slot(t, b.ann, true), linkPhone))
+	require.Equal(t, kept, b.kept(t, linkPhone))
+}
+
+// One row of the devices table that cannot be read: its owner sees the number
+// as there and not connected, nothing can be done to it, everybody else goes
+// on, and nobody else gets its number.
+func TestASlotThatCannotBeReadIsNeitherGoneNorFree(t *testing.T) {
+	b := newLinkBench(t)
+	ctx := context.Background()
+	bens, other, anns := b.slot(t, b.ben, false), b.slot(t, b.ben, false), b.slot(t, b.ann, false)
+	require.True(t, b.link(t, bens, linkPhone))
+	require.Eventually(t, func() bool { return b.accepted(t, bens) }, 3*time.Second, 10*time.Millisecond)
+	_, err := b.db.Exec(`UPDATE devices SET created_at = NULL WHERE device_id = ?`, bens)
+	require.NoError(t, err)
+	sl, err := b.rt.Store.SlotOf(ctx, bens)
+	require.NoError(t, err)
+	b.restart(t)
+	require.True(t, b.dm.IsHealthy())
+
+	d := b.state(t, b.ben, bens)
+	require.Equal(t, domainDevice.DeviceStateDisconnected, d.State)
+	require.Equal(t, linkPhone, d.PhoneNumber)
+	require.Equal(t, domainDevice.LinkLinked, d.Link)
+	list, err := b.rt.Devices.ListDevices(as(b.ben))
+	require.NoError(t, err)
+	require.Len(t, list, 2)
+	require.Equal(t, domainDevice.LinkUnlinked, b.state(t, b.ben, other).Link)
+	list, err = b.rt.Devices.ListDevices(as(b.ann))
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+
+	loading := func(err error) { t.Helper(); require.Equal(t, pkgError.ErrDevicesLoading, err) } // bare, or it is answered as a 500
+	loading(errOf(b.rt.Devices.RemoveDevice(as(b.ben), bens)))
+	loading(errOf(b.rt.Devices.LogoutDevice(as(b.ben), bens)))
+	loading(b.rt.Devices.ReconnectDevice(as(b.ben), bens))
+	loading(b.rt.Devices.SetSendOnly(as(b.ben), bens, domainDevice.SendOnlyChange{On: true, ConfirmDelete: true}))
+	_, _, err = b.rt.Devices.GetStatus(as(b.ben), bens)
+	loading(err)
+	_, _, err = b.rt.Resolver.Resolve(as(b.ben), bens)
+	loading(err)
+	_, _, err = b.rt.Resolver.Resolve(as(b.ben), other)
+	require.NoError(t, err)
+	_, _, err = b.rt.Resolver.Resolve(as(b.ann), bens)
+	require.ErrorIs(t, err, pkgError.ErrDeviceNotFound, "to anybody else it is not there")
+	owner, err := b.rt.Store.OwnerOf(ctx, bens)
+	require.NoError(t, err)
+	require.Equal(t, b.ben.ID, owner)
+
+	// Its number is not free, and its session is still there.
+	require.False(t, b.link(t, anns, linkPhone))
+	require.Contains(t, liveSlots(b.dm)(), owners.PairedDevice{ID: bens, JID: linkPhone + "@s.whatsapp.net"})
+
+	_, err = b.db.Exec(`UPDATE devices SET created_at = CURRENT_TIMESTAMP WHERE device_id = ?`, bens)
+	require.NoError(t, err)
+	b.restart(t)
+	require.Equal(t, sl.AcceptedJID, b.dm.LinkOf(bens))
+	require.Equal(t, domainDevice.LinkLinked, b.state(t, b.ben, bens).Link)
 }

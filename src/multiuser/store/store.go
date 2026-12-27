@@ -179,6 +179,16 @@ var migrations = []string{
 	// The link of the slot that was checked and accepted, as number:device@server.
 	// Any other link it holds has not been (AcceptLink).
 	`ALTER TABLE device_owners ADD COLUMN accepted_jid TEXT NOT NULL DEFAULT ''`,
+	// Every number a slot has held, for OthersSlots: messages stay stored under
+	// a number after its slot has moved on to another.
+	`CREATE TABLE slot_numbers (
+		device_id TEXT NOT NULL REFERENCES device_owners(device_id) ON DELETE CASCADE,
+		phone TEXT NOT NULL,
+		PRIMARY KEY (device_id, phone))`,
+	`INSERT INTO slot_numbers (device_id, phone) SELECT device_id, last_phone FROM device_owners WHERE last_phone <> ''`,
+	`CREATE TRIGGER slot_number_noted AFTER UPDATE OF last_phone ON device_owners WHEN NEW.last_phone <> '' BEGIN
+		INSERT INTO slot_numbers (device_id, phone) SELECT NEW.device_id, NEW.last_phone
+		WHERE NOT EXISTS (SELECT 1 FROM slot_numbers WHERE device_id = NEW.device_id AND phone = NEW.last_phone); END`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

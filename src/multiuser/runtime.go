@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
@@ -24,6 +25,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/signin"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/store"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/web"
+	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	uimcp "github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp/oauth"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/rest"
@@ -72,6 +74,7 @@ type Runtime struct {
 	// left half done (default resumeDeletionsEvery).
 	ResumeDeletionsEvery time.Duration
 
+	dm   *whatsapp.DeviceManager
 	stop context.CancelFunc // ends Start's background work
 }
 
@@ -112,6 +115,11 @@ func (r *Runtime) Start(chats ChatData) {
 	r.stop = cancel
 	if chats != nil {
 		r.Deleter.Chats = chats
+	}
+	if scoped, ok := r.Devices.(*owners.ScopedDevices); ok {
+		if err := scoped.CheckLinks(ctx, dmPairs{dm: r.dm}); err != nil {
+			logrus.WithError(err).Error("[WTF] some links could not be checked at startup")
+		}
 	}
 	go func() {
 		defer func() {
@@ -183,6 +191,29 @@ func runGuardDuplicatePhone(ctx context.Context, src owners.PairSource, st owner
 	return owners.GuardDuplicatePhone(ctx, src, st, deviceID)
 }
 
+// settleLink is SettleLink, tried again for a moment when storage is busy.
+func settleLink(ctx context.Context, scoped *owners.ScopedDevices, id string) error {
+	for try := 1; ; try++ {
+		err := scoped.SettleLink(ctx, id, false)
+		var refusal pkgError.SendOnlyError
+		if err == nil || errors.As(err, &refusal) || try == 3 {
+			return err
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// acceptLink is AcceptLink, tried again for a moment when storage is busy.
+func acceptLink(ctx context.Context, st *store.Store, id, jid string) (err error) {
+	for range 3 {
+		if err = st.AcceptLink(ctx, id, jid); err == nil {
+			return nil
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return err
+}
+
 // pairSettleCeiling is the most the post-pair goroutine will ever wait for
 // the store JID to settle before running the duplicate guard regardless -
 // the same ceiling the flat sleep this replaced used to enforce
@@ -240,7 +271,7 @@ func liveSlots(dm *whatsapp.DeviceManager) func() []owners.PairedDevice {
 			}
 			out = append(out, owners.PairedDevice{ID: inst.ID(), JID: jid})
 		}
-		return out
+		return append(out, heldBack(dm)...)
 	}
 }
 
@@ -251,6 +282,14 @@ func (p dmPairs) Paired() []owners.PairedDevice {
 	var out []owners.PairedDevice
 	for _, inst := range p.dm.ListDevices() {
 		out = append(out, owners.PairedDevice{ID: inst.ID(), JID: inst.JID()})
+	}
+	return append(out, heldBack(p.dm)...)
+}
+
+// heldBack lists the slots whose row could not be read: each still has its number.
+func heldBack(dm *whatsapp.DeviceManager) (out []owners.PairedDevice) {
+	for _, rec := range dm.UnreadDevices() {
+		out = append(out, owners.PairedDevice{ID: rec.DeviceID, JID: rec.JID})
 	}
 	return out
 }
@@ -320,6 +359,10 @@ func Setup(s Settings, dm *whatsapp.DeviceManager, inner domainDevice.IDeviceUse
 	// The server-wide cap is read on every add, in the same statement that
 	// reserves the slot (store.ReserveOwner).
 	devices := owners.NewScopedDevicesCapped(inner, st, func() int { return s.MaxPhones }, config.PathMedia)
+	scoped := devices.(*owners.ScopedDevices)
+	scoped.Setting = dm.SendOnlySetting
+	scoped.LinkOf, scoped.NotReady = dm.LinkOf, dm.NotReady
+	var checking sync.Map // slots whose new link has no answer yet
 
 	// A read failure here (a transient SQLite error, a saturated connection
 	// pool) used to come back as "", which the sign-in handler cannot tell
@@ -376,9 +419,23 @@ func Setup(s Settings, dm *whatsapp.DeviceManager, inner domainDevice.IDeviceUse
 	}
 	whatsapp.EventHook = func(ctx context.Context, inst *whatsapp.DeviceInstance, evt any) {
 		sh.OnEvent(ctx, inst, evt)
-		recordSlotEvent(ctx, st, inst, evt)
-		if _, ok := evt.(*events.PairSuccess); ok && inst != nil {
+		if inst == nil {
+			return
+		}
+		var scan *byte // tells this scan from a later one of the same slot
+		if _, ok := evt.(*events.PairSuccess); ok {
+			_ = st.ClearRefusal(ctx, inst.ID()) // this scan gets its own answer
+			scan = new(byte)
+			checking.Store(inst.ID(), scan)
+		}
+		// A link that may yet be refused is not this account's number, so it is
+		// not remembered as one it had.
+		if _, wait := checking.Load(inst.ID()); !wait {
+			recordSlotEvent(ctx, st, inst, evt)
+		}
+		if _, ok := evt.(*events.PairSuccess); ok {
 			go func(id string) {
+				defer checking.CompareAndDelete(id, scan)
 				// recover is only ever able to catch a panic raised in the
 				// same goroutine it runs in - a deferred recover in the
 				// EventHook closure above this one would NOT catch a panic
@@ -400,11 +457,20 @@ func Setup(s Settings, dm *whatsapp.DeviceManager, inner domainDevice.IDeviceUse
 				} else if err != nil {
 					logrus.WithError(err).Warn("[WTF] duplicate guard failed")
 				} else {
-					// Accepted: forget any earlier refusal and remember who this is.
 					bg := context.Background()
-					_ = st.ClearRefusal(bg, id)
+					if err := settleLink(bg, scoped, id); err != nil {
+						logrus.WithError(err).Warnf("[WTF] refused link on %s: its send only setting could not be settled", id)
+						if err := scoped.RefuseSetting(bg, pairs, id, err); err != nil {
+							logrus.WithError(err).Errorf("[WTF] could not log out the refused link on %s", id)
+						}
+						return
+					}
+					// Accepted: remember who this is, then say so.
 					phone, name := slotIdentity(inst)
 					_ = st.RecordIdentity(bg, id, phone, name)
+					if err := acceptLink(bg, st, id, dm.LinkOf(id)); err != nil {
+						logrus.WithError(err).Errorf("[WTF] could not record that the link on %s was accepted; it reads as being checked until the next start", id)
+					}
 				}
 			}(inst.ID())
 		}
@@ -424,7 +490,7 @@ func Setup(s Settings, dm *whatsapp.DeviceManager, inner domainDevice.IDeviceUse
 
 	deleter := &account.Deleter{Store: st, Devices: inner, MediaRoot: config.PathMedia, ServiceDevice: serviceID}
 	sweeper := &owners.StaleSlotSweeper{Store: st, Devices: inner, Live: liveSlots(dm)}
-	rt := &Runtime{Settings: s, Store: st, Auth: am, Resolver: resolver, Devices: devices, Signin: sh,
+	rt := &Runtime{dm: dm, Settings: s, Store: st, Auth: am, Resolver: resolver, Devices: devices, Signin: sh,
 		MediaRoot: config.PathMedia, Capacity: capSvc, Deleter: deleter, Sweeper: sweeper,
 		RetentionRoots: []string{config.PathMedia, config.PathSendItems}, HistoryDumpDir: config.PathStorages,
 		Web: web.Deps{Store: st, Auth: am, Passkeys: pk, Devices: devices, ProductName: s.ProductName,
@@ -492,6 +558,8 @@ func userAgentToken(name string) string {
 // Install mounts everything multi-user mode serves, in this order (the
 // route stack is walked in registration order, so the order is the policy):
 //
+//  0. the one-number key gate: what such a key may do is decided there, before
+//     any route below can answer it;
 //  1. the session middleware (loads the cookie's user for every request);
 //  2. WTF's own pages, each with its own page gate;
 //  3. when MCP is on: the OAuth endpoints that the OAuth and MCP specs make
@@ -509,6 +577,14 @@ func userAgentToken(name string) string {
 // mcpDeps are the usecases the MCP tools call; Install adds the owner-checked
 // device resolver and the my-devices tool.
 func (r *Runtime) Install(app *fiber.App, dm *whatsapp.DeviceManager, mcpDeps uimcp.Deps) {
+	app.Use(r.Auth.OneNumberKey(func(deviceID string) string {
+		inst, ok := dm.GetDevice(deviceID)
+		if !ok {
+			return ""
+		}
+		phone, _ := slotIdentity(inst)
+		return phone
+	}))
 	app.Use(r.Auth.Middleware())
 	web.Mount(app, r.Web)
 	web.MountDeviceLabelPage(app, r.Web)
@@ -533,6 +609,9 @@ func (r *Runtime) Install(app *fiber.App, dm *whatsapp.DeviceManager, mcpDeps ui
 	// RefuseProvisioningScope comes after MountAdminAPI: that is the one
 	// gate a provisioning-scoped key must NOT meet before reaching it.
 	app.Use(r.Auth.APIKey(), r.Auth.RequireAPI())
+	// Before the scope and CSRF gates: every kind of key may end itself, and a
+	// cookie session, which has none, changes nothing here.
+	web.MountRevokeOwnKey(app, r.Web)
 	app.Use(r.Auth.RequireSameOriginAPI(), r.Auth.VerifyCSRF())
 	// POST /admin/api/users: the one route a provisioning-scoped key may
 	// reach (or a superadmin's own key). It must be registered here, before

@@ -2,6 +2,7 @@ package utils
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"image"
 	"image/color"
@@ -200,6 +201,12 @@ func GetMetaDataFromURL(urlStr string) (meta Metadata, err error) {
 		client = OutboundClient(15 * time.Second)
 	}
 
+	return fetchMetadata(context.Background(), client, urlStr, 3)
+}
+
+// fetchMetadata reads the page at urlStr, and its picture, for a link preview.
+// It asks up to maxRetries times and gives up when ctx ends (WTF: split out).
+func fetchMetadata(ctx context.Context, client *http.Client, urlStr string, maxRetries int) (meta Metadata, err error) {
 	// Parse the base URL for resolving relative URLs later
 	baseURL, err := url.Parse(urlStr)
 	if err != nil {
@@ -207,14 +214,13 @@ func GetMetaDataFromURL(urlStr string) (meta Metadata, err error) {
 	}
 
 	// Send an HTTP GET request with browser-like headers and retry on transient blocks
-	const maxRetries = 3
 	var response *http.Response
 	for attempt := range maxRetries {
 		req, err := newBrowserRequest(http.MethodGet, urlStr)
 		if err != nil {
 			return meta, err
 		}
-		response, err = client.Do(req)
+		response, err = client.Do(req.WithContext(ctx))
 		if err != nil {
 			return meta, err
 		}
@@ -234,10 +240,77 @@ func GetMetaDataFromURL(urlStr string) (meta Metadata, err error) {
 		return meta, fmt.Errorf("HTTP request failed with status: %s", response.Status)
 	}
 
-	// Parse the HTML document
-	document, err := goquery.NewDocumentFromReader(response.Body)
+	page, err := io.ReadAll(io.LimitReader(response.Body, previewPageMaxBytes))
 	if err != nil {
 		return meta, err
+	}
+	if err := withPreviewSlot(ctx, func() error { return readPreviewPage(page, &meta) }); err != nil {
+		return meta, err
+	}
+
+	// If an image URL is found, resolve it if it's relative
+	if meta.Image != "" {
+		imgURL, err := url.Parse(meta.Image)
+		if err != nil {
+			logrus.Warnf("Invalid image URL: %v", err)
+		} else {
+			// Resolve relative URLs against the base URL
+			meta.Image = baseURL.ResolveReference(imgURL).String()
+		}
+
+		// Download the image with browser-like headers (override Accept for image content)
+		imgReq, err := newBrowserRequest(http.MethodGet, meta.Image)
+		if err != nil {
+			logrus.Warnf("Failed to create image request: %v", err)
+		} else {
+			imgReq.Header.Set("Accept", "image/avif,image/webp,image/png,image/jpeg,*/*;q=0.8")
+			imgResponse, err := client.Do(imgReq.WithContext(ctx))
+			if err != nil {
+				logrus.Warnf("Failed to download image: %v", err)
+			} else {
+				defer imgResponse.Body.Close()
+
+				if imgResponse.StatusCode != http.StatusOK {
+					logrus.Warnf("Image download failed with status: %s", imgResponse.Status)
+				} else {
+					// Check content type
+					contentType := imgResponse.Header.Get("Content-Type")
+					if !strings.HasPrefix(contentType, "image/") {
+						logrus.Warnf("URL returned non-image content type: %s", contentType)
+					} else {
+						// Read image data with strict size enforcement
+						maxImageSize := int64(config.WhatsappSettingMaxImageSize)
+						limit := maxImageSize
+						if limit < math.MaxInt64 {
+							limit++
+						}
+						imageData, err := io.ReadAll(&io.LimitedReader{R: imgResponse.Body, N: limit})
+						if err != nil {
+							logrus.Warnf("Failed to read image data: %v", err)
+						} else if len(imageData) == 0 {
+							logrus.Warn("Downloaded image data is empty")
+						} else if int64(len(imageData)) > maxImageSize {
+							logrus.Warnf("Downloaded image exceeds max size: %d > %d", len(imageData), maxImageSize)
+						} else {
+							// Validate image by decoding it
+							if err := withPreviewSlot(ctx, func() error { return readPreviewPicture(ctx, imageData, &meta) }); err != nil {
+								logrus.Warnf("Failed to prepare link preview thumbnail: %v", err)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	return meta, nil
+}
+
+// readPreviewPage reads the title, description and picture address of a page.
+func readPreviewPage(page []byte, meta *Metadata) error {
+	document, err := goquery.NewDocumentFromReader(bytes.NewReader(page))
+	if err != nil {
+		return err
 	}
 
 	document.Find("meta[name='description']").Each(func(index int, element *goquery.Selection) {
@@ -274,77 +347,48 @@ func GetMetaDataFromURL(urlStr string) (meta Metadata, err error) {
 			}
 		})
 	}
+	return nil
+}
 
-	// If an image URL is found, resolve it if it's relative
-	if meta.Image != "" {
-		imgURL, err := url.Parse(meta.Image)
-		if err != nil {
-			logrus.Warnf("Invalid image URL: %v", err)
-		} else {
-			// Resolve relative URLs against the base URL
-			meta.Image = baseURL.ResolveReference(imgURL).String()
-		}
-
-		// Download the image with browser-like headers (override Accept for image content)
-		imgReq, err := newBrowserRequest(http.MethodGet, meta.Image)
-		if err != nil {
-			logrus.Warnf("Failed to create image request: %v", err)
-		} else {
-			imgReq.Header.Set("Accept", "image/avif,image/webp,image/png,image/jpeg,*/*;q=0.8")
-			imgResponse, err := client.Do(imgReq)
-			if err != nil {
-				logrus.Warnf("Failed to download image: %v", err)
-			} else {
-				defer imgResponse.Body.Close()
-
-				if imgResponse.StatusCode != http.StatusOK {
-					logrus.Warnf("Image download failed with status: %s", imgResponse.Status)
-				} else {
-					// Check content type
-					contentType := imgResponse.Header.Get("Content-Type")
-					if !strings.HasPrefix(contentType, "image/") {
-						logrus.Warnf("URL returned non-image content type: %s", contentType)
-					} else {
-						// Read image data with strict size enforcement
-						maxImageSize := int64(config.WhatsappSettingMaxImageSize)
-						limit := maxImageSize
-						if limit < math.MaxInt64 {
-							limit++
-						}
-						imageData, err := io.ReadAll(&io.LimitedReader{R: imgResponse.Body, N: limit})
-						if err != nil {
-							logrus.Warnf("Failed to read image data: %v", err)
-						} else if len(imageData) == 0 {
-							logrus.Warn("Downloaded image data is empty")
-						} else if int64(len(imageData)) > maxImageSize {
-							logrus.Warnf("Downloaded image exceeds max size: %d > %d", len(imageData), maxImageSize)
-						} else {
-							// Validate image by decoding it
-							imageReader := bytes.NewReader(imageData)
-							img, _, err := image.Decode(imageReader)
-							if err != nil {
-								logrus.Warnf("Failed to decode image: %v", err)
-							} else {
-								imageThumb, jpegThumb, width, height, prepErr := buildLinkPreviewThumbnails(img)
-								if prepErr != nil {
-									logrus.Warnf("Failed to prepare link preview thumbnail: %v", prepErr)
-								} else {
-									meta.ImageThumb = imageThumb
-									meta.JPEGThumb = jpegThumb
-									meta.Width = &width
-									meta.Height = &height
-
-									logrus.Debugf("Image dimensions: %dx%d", width, height)
-								}
-							}
-						}
-					}
-				}
-			}
-		}
+func readPreviewPicture(ctx context.Context, data []byte, meta *Metadata) error {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return err
 	}
+	if int64(cfg.Width)*int64(cfg.Height) > previewImageMaxPixels {
+		return fmt.Errorf("image is too large to open: %dx%d", cfg.Width, cfg.Height)
+	}
+	return OpenPicture(ctx, data, PicturePlan{Fit: linkPreviewMaxImageDimension}, func(img image.Image) error {
+		imageThumb, jpegThumb, width, height, err := buildLinkPreviewThumbnails(img)
+		if err != nil {
+			return err
+		}
+		meta.ImageThumb, meta.JPEGThumb = imageThumb, jpegThumb
+		meta.Width, meta.Height = &width, &height
+		return nil
+	})
+}
 
-	return meta, nil
+const (
+	// previewImageMaxPixels bounds what a preview picture may unpack to: a file of
+	// a few bytes can claim any size, and decoding reserves the memory for it, up
+	// to eight bytes a pixel. A picture that is itself being sent is not held to it.
+	previewImageMaxPixels = 5_000_000
+	previewPageMaxBytes   = 5 << 20
+)
+
+// previewSlots is how many pages or preview pictures are open at once, over
+// every message. Neither is held while waiting for the network.
+var previewSlots = make(chan struct{}, 2)
+
+func withPreviewSlot(ctx context.Context, open func() error) error {
+	select {
+	case previewSlots <- struct{}{}:
+		defer func() { <-previewSlots }()
+		return open()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // ContainsMention is checking if message contains mention, then return only mention without @

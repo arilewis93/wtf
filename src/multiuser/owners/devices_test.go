@@ -31,9 +31,9 @@ func (s *innerStub) AddDevice(_ context.Context, id string, _ *chatstorage.Devic
 	s.added = append(s.added, id)
 	return &domainDevice.Device{ID: id}, nil
 }
-func (s *innerStub) RemoveDevice(_ context.Context, id string) error {
+func (s *innerStub) RemoveDevice(_ context.Context, id string) (bool, error) {
 	s.removed = append(s.removed, id)
-	return nil
+	return false, nil
 }
 func (s *innerStub) LoginDevice(_ context.Context, id string) (domainApp.LoginResponse, error) {
 	s.touched = append(s.touched, id)
@@ -47,9 +47,9 @@ func (s *innerStub) LoginDeviceWithCode(_ context.Context, id, _ string) (string
 	s.touched = append(s.touched, id)
 	return "", nil
 }
-func (s *innerStub) LogoutDevice(_ context.Context, id string) error {
+func (s *innerStub) LogoutDevice(_ context.Context, id string) (bool, error) {
 	s.touched = append(s.touched, id)
-	return nil
+	return false, nil
 }
 func (s *innerStub) ReconnectDevice(_ context.Context, id string) error {
 	s.touched = append(s.touched, id)
@@ -58,6 +58,10 @@ func (s *innerStub) ReconnectDevice(_ context.Context, id string) error {
 func (s *innerStub) GetStatus(_ context.Context, id string) (bool, bool, error) {
 	s.touched = append(s.touched, id)
 	return true, true, nil
+}
+func (s *innerStub) SetSendOnly(_ context.Context, id string, _ domainDevice.SendOnlyChange) error {
+	s.touched = append(s.touched, id)
+	return nil
 }
 func (s *innerStub) SetDeviceWebhook(_ context.Context, id, _ string) error {
 	s.touched = append(s.touched, id)
@@ -88,14 +92,17 @@ func TestScopedDevicesIsolation(t *testing.T) {
 	require.Len(t, list, 2)
 
 	calls := map[string]func() error{
-		"GetDevice":              func() error { _, err := svc.GetDevice(ctxA, "d_b1"); return err },
-		"RemoveDevice":           func() error { return svc.RemoveDevice(ctxA, "d_b1") },
-		"LoginDevice":            func() error { _, err := svc.LoginDevice(ctxA, "d_b1"); return err },
-		"CurrentLoginAttempt":    func() error { _, _, err := svc.CurrentLoginAttempt(ctxA, "d_b1"); return err },
-		"LoginDeviceWithCode":    func() error { _, err := svc.LoginDeviceWithCode(ctxA, "d_b1", "123"); return err },
-		"LogoutDevice":           func() error { return svc.LogoutDevice(ctxA, "d_b1") },
-		"ReconnectDevice":        func() error { return svc.ReconnectDevice(ctxA, "d_b1") },
-		"GetStatus":              func() error { _, _, err := svc.GetStatus(ctxA, "d_b1"); return err },
+		"GetDevice":           func() error { _, err := svc.GetDevice(ctxA, "d_b1"); return err },
+		"RemoveDevice":        func() error { return errOf(svc.RemoveDevice(ctxA, "d_b1")) },
+		"LoginDevice":         func() error { _, err := svc.LoginDevice(ctxA, "d_b1"); return err },
+		"CurrentLoginAttempt": func() error { _, _, err := svc.CurrentLoginAttempt(ctxA, "d_b1"); return err },
+		"LoginDeviceWithCode": func() error { _, err := svc.LoginDeviceWithCode(ctxA, "d_b1", "123"); return err },
+		"LogoutDevice":        func() error { return errOf(svc.LogoutDevice(ctxA, "d_b1")) },
+		"ReconnectDevice":     func() error { return svc.ReconnectDevice(ctxA, "d_b1") },
+		"GetStatus":           func() error { _, _, err := svc.GetStatus(ctxA, "d_b1"); return err },
+		"SetSendOnly": func() error {
+			return svc.SetSendOnly(ctxA, "d_b1", domainDevice.SendOnlyChange{On: true, ConfirmDelete: true})
+		},
 		"SetDeviceWebhook":       func() error { return svc.SetDeviceWebhook(ctxA, "d_b1", "https://x") },
 		"GetDeviceWebhook":       func() error { _, err := svc.GetDeviceWebhook(ctxA, "d_b1"); return err },
 		"SetDeviceWebhookConfig": func() error { return svc.SetDeviceWebhookConfig(ctxA, "d_b1", nil) },
@@ -125,7 +132,7 @@ func TestAddDeviceGeneratesIDOwnsItAndEnforcesLimit(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, c.ID, owner)
 
-	require.NoError(t, svc.RemoveDevice(auth.WithUser(context.Background(), c), dev.ID))
+	require.NoError(t, errOf(svc.RemoveDevice(auth.WithUser(context.Background(), c), dev.ID)))
 	_, err = st.OwnerOf(context.Background(), dev.ID)
 	require.Error(t, err, "ownership row removed with the device")
 }
@@ -213,9 +220,9 @@ func (f *failingInner) AddDevice(_ context.Context, id string, _ *chatstorage.De
 	f.added = append(f.added, id)
 	return nil, errors.New("device created but webhook config could not be saved")
 }
-func (f *failingInner) RemoveDevice(_ context.Context, id string) error {
+func (f *failingInner) RemoveDevice(_ context.Context, id string) (bool, error) {
 	f.removed = append(f.removed, id)
-	return f.removeErr
+	return false, f.removeErr
 }
 
 func TestAddDeviceRollsBackWhenInnerFails(t *testing.T) {
@@ -244,9 +251,9 @@ func TestAddDeviceRollsBackWhenInnerFails(t *testing.T) {
 // ghostInner has no manager entry for any device.
 type ghostInner struct{ *innerStub }
 
-func (g *ghostInner) RemoveDevice(_ context.Context, id string) error {
+func (g *ghostInner) RemoveDevice(_ context.Context, id string) (bool, error) {
 	g.removed = append(g.removed, id)
-	return pkgError.ErrDeviceNotFound
+	return false, pkgError.ErrDeviceNotFound
 }
 
 func TestRemoveGhostDeviceClearsOwnership(t *testing.T) {
@@ -254,13 +261,16 @@ func TestRemoveGhostDeviceClearsOwnership(t *testing.T) {
 	inner := &ghostInner{innerStub: &innerStub{}}
 	svc := NewScopedDevices(inner, st)
 
-	require.NoError(t, svc.RemoveDevice(auth.WithUser(context.Background(), a), "d_a1"))
+	require.NoError(t, errOf(svc.RemoveDevice(auth.WithUser(context.Background(), a), "d_a1")))
 	_, err := st.OwnerOf(context.Background(), "d_a1")
 	require.ErrorIs(t, err, store.ErrNotFound, "a ghost row would use up the limit forever")
 
 	// The ghost path never lets someone else's row be cleared.
-	require.ErrorIs(t, svc.RemoveDevice(auth.WithUser(context.Background(), a), "d_b1"), pkgError.ErrDeviceNotFound)
+	require.ErrorIs(t, errOf(svc.RemoveDevice(auth.WithUser(context.Background(), a), "d_b1")), pkgError.ErrDeviceNotFound)
 	owner, err := st.OwnerOf(context.Background(), "d_b1")
 	require.NoError(t, err)
 	require.Equal(t, b.ID, owner)
 }
+
+// errOf keeps the error of a call that also says whether WhatsApp logged out.
+func errOf(_ bool, err error) error { return err }

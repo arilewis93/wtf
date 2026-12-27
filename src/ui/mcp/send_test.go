@@ -169,6 +169,17 @@ func TestHandleSendDispatch(t *testing.T) {
 		assert.True(t, svc.lastVideo.AllowReshare)
 	})
 
+	t.Run("link_preview", func(t *testing.T) {
+		svc := &stubSendService{}
+		h := InitMcpSend(svc, &stubResolver{})
+		for _, want := range []bool{true, false} {
+			_, err := h.handleSend(deviceCtx(), callReq(map[string]any{"type": "text", "phone": "628", "message": "hi", "link_preview": want}))
+			require.NoError(t, err)
+			assert.Equal(t, want, svc.lastText.LinkPreview)
+		}
+		assert.Contains(t, sendSchema, `"link_preview"`)
+	})
+
 	t.Run("audio", func(t *testing.T) {
 		svc := &stubSendService{}
 		h := InitMcpSend(svc, &stubResolver{})

@@ -214,7 +214,11 @@ func (m *Manager) RequireAPI() fiber.Handler {
 // false) and is let through untouched.
 func (m *Manager) RefuseProvisioningScope() fiber.Handler {
 	return func(c fiber.Ctx) error {
-		if scope, ok := KeyScopeFrom(c.Context()); ok && ScopeIsRestricted(scope) {
+		scope, ok := KeyScopeFrom(c.Context())
+		if _, one := OnlyDevice(c.Context()); one && scope == store.ScopeNumber {
+			return c.Next() // OneNumberKey has already allowed exactly this request
+		}
+		if ok && ScopeIsRestricted(scope) {
 			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
 				"status": fiber.StatusForbidden, "code": "PROVISIONING_SCOPE_REFUSED",
 				"message": "this key can only create a WTF user",
@@ -296,7 +300,7 @@ func (m *Manager) RequireSameOrigin() fiber.Handler {
 // IsSuperadmin consults the env allowlist only, never the database. The phone
 // is normalised first; a phone that does not normalise is never a superadmin.
 func (m *Manager) IsSuperadmin(u *store.User) bool {
-	if u == nil || u.Status != store.StatusActive {
+	if u == nil || u.Status != store.StatusActive || u.OneNumber {
 		return false
 	}
 	phone, err := store.NormalizePhone(u.Phone)

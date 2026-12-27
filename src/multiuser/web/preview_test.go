@@ -240,6 +240,8 @@ func TestPreviewSite(t *testing.T) {
 	homeLimit := get(t, e, admin, "/")
 	p.write("home-at-limit", homeLimit)
 	p.shot(previewShot{Name: "home-at-limit", Page: "home-at-limit"})
+	p.write("home-unlink-unconfirmed", get(t, e, admin, "/?unlink=unconfirmed"))
+	p.shot(previewShot{Name: "home-unlink-unconfirmed", Page: "home-unlink-unconfirmed"})
 	p.shot(previewShot{Name: "home-unlink-dialog", Page: "home-at-limit", Dialog: "remove-d_work"})
 	p.shot(previewShot{Name: "home-menu-open", Page: "home-at-limit", Attr: "data-nav-open"})
 	p.shot(previewShot{Name: "home-rail", Page: "home-at-limit", Attr: "data-rail"})
@@ -284,6 +286,28 @@ func TestPreviewSite(t *testing.T) {
 	p.write("home-link-error", withDialogBody(homeLimit, linkErr))
 	p.shot(previewShot{Name: "home-link-error", Page: "home-link-error", Dialog: "link-dialog"})
 
+	// Send only: the choice while linking (off, on, asking first), the marked
+	// row with its menu, and both confirmations.
+	p.write("send-only-link-on", withDialogBody(home, tmplString(t, "link_modal.html", map[string]any{"ID": "d_new", "SendOnly": true})))
+	p.shot(previewShot{Name: "send-only-link-on", Page: "send-only-link-on", Dialog: "link-dialog"})
+	ask := tmplString(t, "send_only_choice.html", map[string]any{"ID": "d_new", "Ask": true})
+	choiceRE := regexp.MustCompile(`(?s)<div class="send-only-choice".*?</p>\s*</div>|(?s)<div class="send-only-choice".*?</label>.*?</div>`)
+	p.write("send-only-link-ask", withDialogBody(home, choiceRE.ReplaceAllLiteralString(linkFrag, ask)))
+	p.shot(previewShot{Name: "send-only-link-ask", Page: "send-only-link-ask", Dialog: "link-dialog"})
+	p.shot(previewShot{Name: "send-only-turn-on", Page: "home-at-limit", Dialog: "send-only-d_work"})
+	p.shot(previewShot{Name: "send-only-menu", Page: "home-at-limit", Click: []string{"#row-d_work [data-menu-trigger]"}, ViewportOnly: true})
+	for i := range stub.devices {
+		stub.devices[i].SendOnly = stub.devices[i].ID == "d_work" || stub.devices[i].ID == "d_slot" || stub.devices[i].ID == "d_out"
+	}
+	p.write("send-only-home", get(t, e, admin, "/"))
+	p.shot(previewShot{Name: "send-only-home", Page: "send-only-home"})
+	p.shot(previewShot{Name: "send-only-turn-off", Page: "send-only-home", Dialog: "send-only-d_work"})
+	p.write("send-only-unlinked", get(t, e, other, "/"))
+	p.shot(previewShot{Name: "send-only-unlinked", Page: "send-only-unlinked"})
+	for i := range stub.devices {
+		stub.devices[i].SendOnly = false
+	}
+
 	// Per-number webhook dialog: empty, saved, refused address.
 	asWebhook := func(page string) string {
 		return strings.Replace(page, `id="link-dialog-title">Link WhatsApp<`, `id="link-dialog-title">Webhook<`, 1)
@@ -327,6 +351,10 @@ func TestPreviewSite(t *testing.T) {
 		{FamilyID: "gowa_family_web", ClientHost: "claude.ai", ClientName: "Claude", CreatedAt: time.Now().Add(-6 * 24 * time.Hour), LastUsedAt: time.Now().Add(-25 * time.Minute)},
 		{FamilyID: "gowa_family_code", ClientHost: "claude.ai", ClientName: "Claude Code", CreatedAt: time.Now().Add(-2 * time.Hour), LastUsedAt: time.Now().Add(-2 * time.Hour)},
 	}
+	require.NoError(t, e.st.RecordIdentity(ctx, "d_work", "27825550111", ""))
+	require.NoError(t, e.st.RecordIdentity(ctx, "d_personal", "27825550122", ""))
+	_, _, err = e.st.CreateNumberAPIKey(ctx, adminID, "JoynUs", "d_personal")
+	require.NoError(t, err)
 	account := get(t, e, admin, "/account")
 	p.write("account", account)
 	p.shot(previewShot{Name: "account", Page: "account"})
@@ -348,6 +376,13 @@ func TestPreviewSite(t *testing.T) {
 	require.Contains(t, keyDone, store.APIKeyPrefix)
 	p.write("account-new-key-done", withNewKeyBody(account, keyDone))
 	p.shot(previewShot{Name: "account-new-key-done", Page: "account-new-key-done", Dialog: "new-key"})
+	numberErr := htmxPost(t, e, admin, csrf, "/account/api-keys", url.Values{"name": {"JoynUs"}, "number": {"d_work"}, "provisioning": {"on"}})
+	p.write("account-new-key-number-error", withNewKeyBody(account, numberErr))
+	p.shot(previewShot{Name: "account-new-key-number-error", Page: "account-new-key-number-error", Dialog: "new-key"})
+	numberDone := htmxPost(t, e, admin, csrf, "/account/api-keys", url.Values{"name": {"JoynUs"}, "number": {"d_work"}})
+	require.Contains(t, numberDone, store.APIKeyPrefix)
+	p.write("account-new-key-number-done", withNewKeyBody(account, numberDone))
+	p.shot(previewShot{Name: "account-new-key-number-done", Page: "account-new-key-number-done", Dialog: "new-key"})
 	p.write("account-empty", get(t, e, empty, "/account"))
 	p.shot(previewShot{Name: "account-empty", Page: "account-empty"})
 
@@ -395,6 +430,8 @@ func TestPreviewSite(t *testing.T) {
 	p.write("admin-add-user-done", withAddUserBody(usersBefore, added))
 	p.shot(previewShot{Name: "admin-add-user-done", Page: "admin-add-user-done", Dialog: "add-user"})
 	users := get(t, e, admin, "/admin/users")
+	p.write("admin-users-unlink-unconfirmed", get(t, e, admin, "/admin/users?unlink=unconfirmed"))
+	p.shot(previewShot{Name: "admin-users-unlink-unconfirmed", Page: "admin-users-unlink-unconfirmed"})
 	p.write("admin-users", users)
 	p.shot(previewShot{Name: "admin-users", Page: "admin-users"})
 	p.shot(previewShot{Name: "admin-users-disable", Page: "admin-users", Dialog: "disable-" + otherID})

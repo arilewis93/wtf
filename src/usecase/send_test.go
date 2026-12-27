@@ -49,14 +49,14 @@ func writeOrientedJPEG(t *testing.T, path string, orientation byte) {
 	require.NoError(t, os.WriteFile(path, fixture, 0600))
 }
 
-func TestOpenImageForSendAppliesEXIFOrientationForHD(t *testing.T) {
+func TestPrepareImageFilesAppliesEXIFOrientationForHD(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "orientation-6.jpg")
 	writeOrientedJPEG(t, path, 6)
 
-	got, err := openImageForSend(path, true)
+	useSendFolder(t)
+	made, err := prepareImageFiles(t.Context(), path, "photo.jpg", false, true)
 	require.NoError(t, err)
-	assert.Equal(t, 3, got.Bounds().Dx())
-	assert.Equal(t, 2, got.Bounds().Dy())
+	assert.Equal(t, image.Pt(3, 2), pictureSize(t, made.image))
 }
 
 func TestSaveProcessedImageUsesJPEGForHDPNG(t *testing.T) {

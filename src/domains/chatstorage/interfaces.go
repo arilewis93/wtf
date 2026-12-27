@@ -153,6 +153,27 @@ type IChatStorageRepository interface {
 	// GetDeviceWebhookConfig retrieves the full webhook configuration for a device.
 	GetDeviceWebhookConfig(deviceID string) (*DeviceWebhookConfig, error)
 
+	// WTF: SetDeviceSendOnly turns "send only" on or off for a device and for
+	// every other slot linked to the same number. Turning it on also deletes,
+	// in the same transaction, everything stored for the number: messages,
+	// chats, reactions, edits, polls, Chatwoot links and queue, and the text of
+	// finished scheduled sends. Pending scheduled sends stay. Returns
+	// sql.ErrNoRows if the device does not exist, ErrNumberInUse if the number
+	// is also linked in one of scope.OthersSlots; either way nothing changes.
+	SetDeviceSendOnly(deviceID string, on bool, scope SendOnlyScope) error
+	// WTF: DeviceSendOnly reports whether any device known by one of keys (slot
+	// id, JID or AD JID) is send only. found is false when there is no such device.
+	DeviceSendOnly(keys ...string) (on, found bool, err error)
+	// WTF: CountDeviceContent counts the messages, chats and polls that
+	// SetDeviceSendOnly(deviceID, true, scope) would delete, or refuses alike.
+	CountDeviceContent(deviceID string, scope SendOnlyScope) (int64, error)
+	// WTF: RecordSentID remembers, for a few days, the id of a message a
+	// send-only number sent (not who to, nor what), and MessageWasSent whether
+	// any of keys (slot id, JID) sent it. It is how the number can still delete
+	// its own message while nothing else of it is kept.
+	RecordSentID(deviceID, messageID string) error
+	MessageWasSent(messageID string, keys ...string) (bool, error)
+
 	// Schema operations
 	InitializeSchema() error
 }

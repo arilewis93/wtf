@@ -102,6 +102,9 @@ func (r *SQLiteRepository) PurgeMessagesBefore(cutoff time.Time) (domainChatStor
 			return res, err
 		}
 	}
+	if err := r.purgeSentIDs(); err != nil {
+		return res, err
+	}
 	res.Chats, err = r.purgeEmptyChats(cutoff, prefilter)
 	return res, err
 }

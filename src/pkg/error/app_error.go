@@ -93,3 +93,12 @@ var (
 	ErrDeviceNotFound        = notFoundError("device not found")
 	ErrScheduledSendNotFound = notFoundError("scheduled send not found")
 )
+
+// devicesLoadingError says a device may exist but is not loaded (WTF).
+type devicesLoadingError string
+
+func (e devicesLoadingError) Error() string   { return string(e) }
+func (e devicesLoadingError) ErrCode() string { return "DEVICES_LOADING" }
+func (e devicesLoadingError) StatusCode() int { return http.StatusServiceUnavailable }
+
+const ErrDevicesLoading = devicesLoadingError("The numbers on this server are not loaded yet. Try again.")

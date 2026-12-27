@@ -43,11 +43,11 @@ func TestAdminRemovalIsOwnerCheckedAndAudited(t *testing.T) {
 	svc := NewScopedDevices(inner, st)
 
 	// Naming a device that is not the target's is refused like a missing one.
-	err := RemoveDeviceAsAdmin(context.Background(), svc, admin, a, "d_b1")
+	_, err := RemoveDeviceAsAdmin(context.Background(), svc, admin, a, "d_b1")
 	require.ErrorIs(t, err, pkgError.ErrDeviceNotFound)
 	require.Empty(t, inner.removed)
 
-	require.NoError(t, RemoveDeviceAsAdmin(context.Background(), svc, admin, b, "d_b1"))
+	require.NoError(t, errOf(RemoveDeviceAsAdmin(context.Background(), svc, admin, b, "d_b1")))
 	require.Equal(t, []string{"d_b1"}, inner.removed)
 	_, err = st.OwnerOf(context.Background(), "d_b1")
 	require.ErrorIs(t, err, store.ErrNotFound)

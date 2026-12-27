@@ -109,6 +109,7 @@ type NumberInfo struct {
 	Label    string    `json:"label,omitempty"`
 	Added    time.Time `json:"added"`
 	Refusal  string    `json:"refusal,omitempty"`
+	SendOnly bool      `json:"send_only"`
 }
 
 func numberInfos(devs []domainDevice.Device, slots map[string]store.Slot) []NumberInfo {
@@ -119,7 +120,7 @@ func numberInfos(devs []domainDevice.Device, slots map[string]store.Slot) []Numb
 	views := numberViews(devs, slots)
 	out := make([]NumberInfo, 0, len(views))
 	for _, v := range views {
-		n := NumberInfo{DeviceID: v.ID, State: v.State, Phone: v.Phone, Name: v.Name, Label: labels[v.ID], Added: v.Added}
+		n := NumberInfo{DeviceID: v.ID, State: v.State, Phone: v.Phone, Name: v.Name, Label: labels[v.ID], Added: v.Added, SendOnly: v.SendOnly}
 		if v.State == numRefused {
 			n.Refusal = v.RefusalText()
 		}
@@ -147,9 +148,16 @@ func (d Deps) MyNumbers(ctx context.Context) ([]NumberInfo, error) {
 }
 
 // StartLinking reserves a new number slot for the signed-in user (Link a
-// number), within their limit and the server's cap.
-func (d Deps) StartLinking(ctx context.Context) (string, error) {
-	dev, err := d.Devices.AddDevice(ctx, "", nil)
+// number), within their limit and the server's cap. sendOnly is in force
+// before the id, and so any QR code, exists for the caller.
+func (d Deps) StartLinking(ctx context.Context, sendOnly bool) (string, error) {
+	add := d.Devices.AddDevice
+	if sendOnly {
+		add = func(ctx context.Context, id string, webhook *chatstorage.DeviceWebhookConfig) (*domainDevice.Device, error) {
+			return domainDevice.AddSendOnly(ctx, d.Devices, id, webhook)
+		}
+	}
+	dev, err := add(ctx, "", nil)
 	if err != nil {
 		if errors.Is(err, owners.ErrDeviceLimitReached) {
 			return "", refuse(deviceLimitMessage)
@@ -161,6 +169,17 @@ func (d Deps) StartLinking(ctx context.Context) (string, error) {
 		return "", err
 	}
 	return dev.ID, nil
+}
+
+// SetNumberSendOnly turns send only on or off for one of the signed-in user's
+// numbers. Turning it on answers pkgError.ErrSendOnlyConfirmDelete, changing
+// nothing, while something is stored for the number and confirm is false.
+func (d Deps) SetNumberSendOnly(ctx context.Context, deviceID string, on, confirm bool) error {
+	err := d.Devices.SetSendOnly(ctx, deviceID, domainDevice.SendOnlyChange{On: on, ConfirmDelete: confirm})
+	if errors.Is(err, pkgError.ErrSendOnlyServiceNumber) || errors.Is(err, pkgError.ErrSendOnlyNumberInUse) {
+		return refuse(err.Error())
+	}
+	return err
 }
 
 // RenameNumber names one of the signed-in user's numbers; "" removes the name.
@@ -302,6 +321,8 @@ type KeyInfo struct {
 	Shown    string `json:"shown"`
 	Added    string `json:"added"`
 	LastUsed string `json:"last_used"`
+	Scope    string `json:"scope"`               // full, provisioning or number
+	DeviceID string `json:"device_id,omitempty"` // the one number a "number" key covers
 }
 
 // MyAPIKeys lists the signed-in user's API keys (read-only).
@@ -316,7 +337,7 @@ func (d Deps) MyAPIKeys(ctx context.Context) ([]KeyInfo, error) {
 	}
 	out := []KeyInfo{}
 	for _, k := range apiKeyViews(list) {
-		out = append(out, KeyInfo{Name: k.Name, Shown: k.Shown, Added: k.Added, LastUsed: k.LastUsed})
+		out = append(out, KeyInfo{Name: k.Name, Shown: k.Shown, Added: k.Added, LastUsed: k.LastUsed, Scope: k.Scope, DeviceID: k.DeviceID})
 	}
 	return out, nil
 }
@@ -417,7 +438,7 @@ func (d Deps) AdminListUsers(ctx context.Context, caller *store.User, f UsersFil
 		s := UserSummary{UserID: r.ID, Phone: r.Phone, Status: users[i].Status, Superadmin: r.IsAdmin, Self: r.IsSelf,
 			MaxNumbers: r.MaxDevices, Added: r.Added, LastSignIn: r.LastSignIn, Numbers: []NumberInfo{}}
 		for _, n := range r.Numbers {
-			ni := NumberInfo{DeviceID: n.ID, State: n.State, Phone: n.Phone, Name: n.Name, Added: n.Added}
+			ni := NumberInfo{DeviceID: n.ID, State: n.State, Phone: n.Phone, Name: n.Name, Added: n.Added, SendOnly: n.SendOnly}
 			if n.State == numRefused {
 				ni.Refusal = n.RefusalText()
 			}
@@ -546,13 +567,13 @@ func (d Deps) AdminSetStatus(ctx context.Context, caller *store.User, targetID, 
 
 // AdminUnlinkNumber unlinks one of an account's numbers, through the same
 // owner-checked RemoveDevice the person's own Unlink uses.
-func (d Deps) AdminUnlinkNumber(ctx context.Context, caller *store.User, targetID, deviceID string) error {
+func (d Deps) AdminUnlinkNumber(ctx context.Context, caller *store.User, targetID, deviceID string) (loggedOut bool, err error) {
 	if err := d.CheckSuperadmin(caller); err != nil {
-		return err
+		return false, err
 	}
 	target, err := d.Store.UserByID(ctx, targetID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	return owners.RemoveDeviceAsAdmin(ctx, d.Devices, caller, target, deviceID)
 }
@@ -891,6 +912,15 @@ func (d Deps) AdminSetSigninNumber(ctx context.Context, caller *store.User, devi
 	}
 	if !allowed {
 		return refuse("Pick one of your own linked numbers.")
+	}
+	owners.SigninNumberMu.Lock()
+	defer owners.SigninNumberMu.Unlock()
+	dev, err := d.Devices.GetDevice(auth.WithUser(ctx, caller), deviceID)
+	if err != nil {
+		return err
+	}
+	if dev.SendOnly {
+		return refuse("That number is send only, so it can't receive sign-in messages. Turn off send only first.")
 	}
 	if err := d.Store.SetSetting(ctx, store.SettingServiceDeviceID, deviceID, caller.ID); err != nil {
 		return err

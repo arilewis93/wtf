@@ -216,6 +216,7 @@ var numberTools = map[string]map[string]any{
 	mcpauth.NumberStatusTool:    {},
 	mcpauth.ReconnectNumberTool: {},
 	mcpauth.RenameNumberTool:    {"label": "mine now"},
+	mcpauth.SetSendOnlyTool:     {"send_only": true, "confirm_delete": true},
 	mcpauth.GetWebhookTool:      {},
 	mcpauth.SetWebhookTool:      {"url": "https://1.1.1.1/hook", "secret": "x"},
 	mcpauth.RemoveWebhookTool:   {},
@@ -412,6 +413,12 @@ func TestEveryRouteWithAnAPIKeyIsOwnerScoped(t *testing.T) {
 			continue
 		}
 		key := r.Method + " " + r.Path
+		if strings.HasPrefix(r.Path, "/uploads/") {
+			continue // its :id is a one-time ticket, not a device
+		}
+		if key == "DELETE /api-keys/current" {
+			continue // ends the caller's own key and reads no device id; see TestAKeyRevokesItself
+		}
 		req := newScopedRequest(r.Method, fill(r.Path, "d_bob"), key)
 		req.Header.Set(middleware.DeviceIDHeader, "d_bob")
 		req.Header.Set("Authorization", "Bearer "+e.aliceKey)

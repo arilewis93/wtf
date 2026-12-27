@@ -120,7 +120,7 @@ func (h *MessageHandler) handleMessage(ctx context.Context, request mcpg.CallToo
 	switch action {
 	case "react":
 		resp, err := h.messageService.ReactMessage(ctx, domainMessage.ReactionRequest{
-			MessageID: messageID, Phone: phone, Emoji: request.GetString("emoji", ""),
+			MessageID: messageID, Phone: phone, Emoji: request.GetString("emoji", ""), Sender: request.GetString("sender", ""),
 		})
 		if err != nil {
 			return mcpg.NewToolResultError(err.Error()), nil
@@ -136,7 +136,7 @@ func (h *MessageHandler) handleMessage(ctx context.Context, request mcpg.CallToo
 		}
 		return mcpg.NewToolResultStructured(resp, fmt.Sprintf("Message edited (ID: %s)", resp.MessageID)), nil
 	case "revoke":
-		resp, err := h.messageService.RevokeMessage(ctx, domainMessage.RevokeRequest{MessageID: messageID, Phone: phone})
+		resp, err := h.messageService.RevokeMessage(ctx, domainMessage.RevokeRequest{MessageID: messageID, Phone: phone, Sender: request.GetString("sender", "")})
 		if err != nil {
 			return mcpg.NewToolResultError(err.Error()), nil
 		}

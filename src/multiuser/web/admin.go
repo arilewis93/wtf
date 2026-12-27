@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/capacity"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/owners"
@@ -356,6 +357,7 @@ func usersPageData(c fiber.Ctx, d Deps, errMsg string) (map[string]any, error) {
 		return switchItem{Href: t.URL(), Text: text, Current: q.Status == status}
 	}
 	return map[string]any{
+		"Unconfirmed": c.Query("unlink") == unlinkUnconfirmed, "LinkedAs": config.AppOs,
 		"Rows": rows, "Error": errMsg, "Total": total, "Query": q, "Pager": pg,
 		"Tabs":     []switchItem{tab("All", ""), tab("Active", store.StatusActive), tab("Disabled", store.StatusDisabled)},
 		"Headers":  map[string]sortHeader{"phone": q.header("Number", "phone"), "created": q.header("Added", "created"), "last_login": q.header("Last sign-in", "last_login")},
@@ -427,7 +429,7 @@ func settingsData(ctx context.Context, d Deps) (settingsView, error) {
 	}
 	linked := make([]domainDevice.Device, 0, len(devices))
 	for _, dev := range devices {
-		if dev.PhoneNumber != "" {
+		if dev.PhoneNumber != "" && !dev.SendOnly { // the sign-in number has to receive
 			linked = append(linked, dev)
 		}
 	}

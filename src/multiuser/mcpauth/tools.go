@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/auth"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/store"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/web"
@@ -31,6 +32,7 @@ const (
 	ReconnectNumberTool = "wtf_reconnect_number"
 	UnlinkNumberTool    = "wtf_unlink_number"
 	RenameNumberTool    = "wtf_rename_number"
+	SetSendOnlyTool     = "wtf_set_send_only"
 	GetWebhookTool      = "wtf_get_webhook"
 	SetWebhookTool      = "wtf_set_webhook"
 	RemoveWebhookTool   = "wtf_remove_webhook"
@@ -73,6 +75,7 @@ type myDevice struct {
 	Name     string `json:"name,omitempty"`
 	Label    string `json:"label,omitempty"` // the owner's own name for it
 	State    string `json:"state"`
+	SendOnly bool   `json:"send_only"` // sends, keeps nothing
 }
 
 // deviceName is what a device is called when something needs to name it:
@@ -193,12 +196,25 @@ func fail(err error) *mcpg.CallToolResult {
 	case errors.Is(err, store.ErrNotFound):
 		return mcpg.NewToolResultError(notFoundMessage)
 	}
+	if errors.Is(err, pkgError.ErrSendOnlyConfirmDelete) {
+		return mcpg.NewToolResultError("Turning on send only deletes the messages, chats and media stored here for this number. Nothing has changed yet. " +
+			"Ask the person, then call again with confirm_delete true.")
+	}
 	var v pkgError.ValidationError
 	if errors.As(err, &v) {
 		return mcpg.NewToolResultError(v.Error())
 	}
 	logrus.WithError(err).Warn("[WTF] MCP tool failed")
 	return mcpg.NewToolResultError(somethingWentWrongMessage)
+}
+
+// unlinkedText says what an unlink did, and what is left to do by hand.
+func unlinkedText(id string, loggedOut bool) string {
+	if loggedOut {
+		return "Unlinked " + id + ". WhatsApp confirmed it."
+	}
+	return "Unlinked " + id + " here, and its data here is deleted, but WhatsApp did not confirm the logout. If the phone still lists " +
+		config.AppOs + " in WhatsApp under Settings, Linked devices, it has to be logged out there."
 }
 
 func ok(v any, text string) (*mcpg.CallToolResult, error) {
@@ -234,7 +250,8 @@ func (t tools) admin(h func(ctx context.Context, u *store.User, req mcpg.CallToo
 func (t tools) addNumberTools(s *server.MCPServer) {
 	s.AddTool(newTool(MyDevicesTool, "My WhatsApp numbers",
 		"Lists the WhatsApp numbers linked to your account: each one's device_id, phone number, WhatsApp name, the label you gave it, and its state "+
-			"(logged_in, disconnected or another state). When you have more than one number, pass the chosen device_id "+
+			"(logged_in, disconnected or another state), and send_only: true means it can send but its messages, chats and media are not kept here, "+
+			"so they cannot be read. When you have more than one number, pass the chosen device_id "+
 			"as the device_id argument of the other WhatsApp tools; with exactly one, they use it by default.", readOnly),
 		signedIn(func(ctx context.Context, _ *store.User, _ mcpg.CallToolRequest) (*mcpg.CallToolResult, error) {
 			list, err := t.d.Devices.ListDevices(ctx)
@@ -243,7 +260,7 @@ func (t tools) addNumberTools(s *server.MCPServer) {
 			}
 			items := make([]myDevice, 0, len(list))
 			for _, d := range list {
-				items = append(items, myDevice{DeviceID: d.ID, Phone: d.PhoneNumber, Name: d.DisplayName, Label: d.Label, State: string(d.State)})
+				items = append(items, myDevice{DeviceID: d.ID, Phone: d.PhoneNumber, Name: d.DisplayName, Label: d.Label, State: string(d.State), SendOnly: d.SendOnly})
 			}
 			return ok(map[string]any{"total": len(items), "items": items}, devicesSummary(items))
 		}))
@@ -252,14 +269,16 @@ func (t tools) addNumberTools(s *server.MCPServer) {
 		"Starts linking a WhatsApp number to your account, as My WhatsApp > Link a number does. Without device_id it reserves a new slot "+
 			"(within your number limit); with device_id it continues linking a slot that never finished. Give phone (international format) "+
 			"to get an 8-character pairing code the person types in WhatsApp > Linked devices > Link with phone number; without phone you "+
-			"get a QR code image to scan, valid for about a minute. Then call wtf_number_status until the state is connected.", once,
+			"get a QR code image to scan, valid for about a minute. Set send_only true when the number should only send: nothing it says or receives "+
+			"is ever kept here. Then call wtf_number_status until the state is connected.", once,
 		mcpg.WithString("phone", mcpg.Description("The number to link, in international format (e.g. +27825550100): returns a pairing code instead of a QR code")),
 		mcpg.WithString("device_id", mcpg.Description("An unfinished slot from wtf_number_status (state not_linked) to continue instead of reserving a new one")),
+		mcpg.WithBoolean("send_only", mcpg.Description("true makes the number send only before the code is made. Omit to leave a continued slot as it is; a new one keeps messages. Change it later with wtf_set_send_only")),
 	), signedIn(t.linkNumber))
 
 	s.AddTool(newTool(NumberStatusTool, "Number link status",
 		"Says the state of your numbers as My WhatsApp shows them: connected, disconnected (linked, not online now), signed_out (the phone "+
-			"signed this link out), refused (with the reason) or not_linked (never finished linking). With device_id, just that number.", readOnly,
+			"signed this link out), refused (with the reason) or not_linked (never finished linking), and whether it is send_only. With device_id, just that number.", readOnly,
 		mcpg.WithString("device_id", mcpg.Description("One number's device_id; omit for all of them")),
 	), signedIn(func(ctx context.Context, _ *store.User, req mcpg.CallToolRequest) (*mcpg.CallToolResult, error) {
 		list, err := t.d.MyNumbers(ctx)
@@ -269,7 +288,11 @@ func (t tools) addNumberTools(s *server.MCPServer) {
 		if id := strings.TrimSpace(req.GetString("device_id", "")); id != "" {
 			for _, n := range list {
 				if n.DeviceID == id {
-					return ok(n, n.DeviceID+": "+n.State)
+					text := n.DeviceID + ": " + n.State
+					if n.SendOnly {
+						text += ", send only"
+					}
+					return ok(n, text)
 				}
 			}
 			return fail(pkgError.ErrDeviceNotFound), nil
@@ -289,13 +312,15 @@ func (t tools) addNumberTools(s *server.MCPServer) {
 
 	s.AddTool(newTool(UnlinkNumberTool, "Unlink a number",
 		"Unlinks one of your numbers from this server and deletes its messages and media here, as Unlink on its row does. The WhatsApp "+
-			"account and the chats on the phone stay. This cannot be undone: linking again needs the phone.", destructive, deviceArg()),
+			"account and the chats on the phone stay. whatsapp_logged_out in the answer is false when WhatsApp did not confirm the logout: the person should then check "+
+			"Linked devices in WhatsApp on the phone. This cannot be undone: linking again needs the phone.", destructive, deviceArg()),
 		signedIn(func(ctx context.Context, _ *store.User, req mcpg.CallToolRequest) (*mcpg.CallToolResult, error) {
 			id := req.GetString("device_id", "")
-			if err := t.d.Devices.RemoveDevice(ctx, id); err != nil {
+			loggedOut, err := t.d.Devices.RemoveDevice(ctx, id)
+			if err != nil {
 				return fail(err), nil
 			}
-			return ok(map[string]any{"device_id": id, "unlinked": true}, "Unlinked "+id)
+			return ok(map[string]any{"device_id": id, "unlinked": true, "whatsapp_logged_out": loggedOut}, unlinkedText(id, loggedOut))
 		}))
 
 	s.AddTool(newTool(RenameNumberTool, "Rename a number",
@@ -308,6 +333,30 @@ func (t tools) addNumberTools(s *server.MCPServer) {
 			return fail(err), nil
 		}
 		return ok(map[string]any{"device_id": id, "label": label}, "Renamed "+id)
+	}))
+
+	s.AddTool(newTool(SetSendOnlyTool, "Turn send only on or off",
+		"Turns send only on or off for one of your numbers. A send-only number sends as usual, scheduled messages included, but its messages, chats, "+
+			"media and history are not kept here or passed to its webhook, so they cannot be read. Turning it on deletes what is stored here for "+
+			"that number (not from the phone), which cannot be undone: while something is stored it changes nothing and says so, until you call "+
+			"again with confirm_delete true. Ask the person first. Turning it off keeps messages from then on. The sign-in number cannot be send only.",
+		destructive, deviceArg(),
+		mcpg.WithBoolean("send_only", mcpg.Required(), mcpg.Description("true turns it on, false turns it off")),
+		mcpg.WithBoolean("confirm_delete", mcpg.Description("true once the person has agreed to deleting what is stored for the number")),
+	), signedIn(func(ctx context.Context, _ *store.User, req mcpg.CallToolRequest) (*mcpg.CallToolResult, error) {
+		id := req.GetString("device_id", "")
+		on, err := req.RequireBool("send_only")
+		if err != nil {
+			return mcpg.NewToolResultError("Give send_only as true or false."), nil
+		}
+		if err := t.d.SetNumberSendOnly(ctx, id, on, req.GetBool("confirm_delete", false)); err != nil {
+			return fail(err), nil
+		}
+		text := "Send only is off: messages of " + id + " are kept here from now on"
+		if on {
+			text = "Send only is on: messages, chats and media of " + id + " are not kept here"
+		}
+		return ok(map[string]any{"device_id": id, "send_only": on}, text)
 	}))
 
 	s.AddTool(newTool(GetWebhookTool, "Get a number's webhook",
@@ -353,13 +402,21 @@ func orNone(s string) string {
 
 func (t tools) linkNumber(ctx context.Context, _ *store.User, req mcpg.CallToolRequest) (*mcpg.CallToolResult, error) {
 	id := strings.TrimSpace(req.GetString("device_id", ""))
+	sendOnly := req.GetBool("send_only", false)
 	if id != "" {
 		// Continue an unfinished slot: the same owner check as every number route.
 		if _, err := t.d.Devices.GetDevice(ctx, id); err != nil {
 			return fail(err), nil
 		}
+		if _, given := req.GetArguments()["send_only"]; given {
+			if err := t.d.SetNumberSendOnly(ctx, id, sendOnly, false); errors.Is(err, pkgError.ErrSendOnlyConfirmDelete) {
+				return mcpg.NewToolResultError("This number still has messages stored here. Turn on send only with wtf_set_send_only first, then link it."), nil
+			} else if err != nil {
+				return fail(err), nil
+			}
+		}
 	} else {
-		newID, err := t.d.StartLinking(ctx)
+		newID, err := t.d.StartLinking(ctx, sendOnly)
 		if err != nil {
 			return fail(err), nil
 		}
@@ -549,10 +606,11 @@ func (t tools) addAdminTools(s *server.MCPServer) {
 		mcpg.WithString("device_id", mcpg.Required(), mcpg.Description("The number's device_id, from wtf_admin_list_users")),
 	), t.admin(func(ctx context.Context, u *store.User, req mcpg.CallToolRequest) (*mcpg.CallToolResult, error) {
 		id, dev := req.GetString("user_id", ""), req.GetString("device_id", "")
-		if err := t.d.AdminUnlinkNumber(ctx, u, id, dev); err != nil {
+		loggedOut, err := t.d.AdminUnlinkNumber(ctx, u, id, dev)
+		if err != nil {
 			return fail(err), nil
 		}
-		return ok(map[string]any{"user_id": id, "device_id": dev, "unlinked": true}, "Unlinked "+dev)
+		return ok(map[string]any{"user_id": id, "device_id": dev, "unlinked": true, "whatsapp_logged_out": loggedOut}, unlinkedText(dev, loggedOut))
 	}))
 
 	s.AddTool(newTool(AdminDeleteUserTool, "Delete a disabled user",

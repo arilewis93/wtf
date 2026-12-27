@@ -8,6 +8,8 @@ type GenericResponse struct {
 type RevokeRequest struct {
 	MessageID string `json:"message_id" uri:"message_id"`
 	Phone     string `json:"phone" form:"phone"`
+	// Sender is who wrote the message, for when no copy of it is stored here (WTF).
+	Sender string `json:"sender" form:"sender"`
 }
 
 type DeleteRequest struct {
@@ -19,6 +21,7 @@ type ReactionRequest struct {
 	MessageID string `json:"message_id" form:"message_id"`
 	Phone     string `json:"phone" form:"phone"`
 	Emoji     string `json:"emoji" form:"emoji"`
+	Sender    string `json:"sender" form:"sender"` // as in RevokeRequest
 }
 
 type UpdateMessageRequest struct {

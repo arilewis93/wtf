@@ -416,6 +416,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          description: 'DEVICES_LOADING (WTF): the saved numbers could not be loaded yet. The number is not gone; try again.'
     post:
       operationId: addDevice
       tags:
@@ -448,6 +450,16 @@ paths:
                   type: boolean
                   description: Optional. Skip TLS certificate verification when delivering to the device-specific webhook.
                   example: false
+                send_only:
+                  type: boolean
+                  default: false
+                  description: >-
+                    WTF. The number sends, and nothing it says or receives is stored or
+                    forwarded. In force before this call returns, so before any QR or
+                    pairing code exists. If it cannot be saved, the slot is removed again
+                    and the error is returned. Change it later with
+                    PUT /devices/{device_id}/send-only.
+                  example: true
       responses:
         '200':
           description: OK
@@ -501,6 +513,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          description: 'DEVICES_LOADING (WTF): the saved numbers could not be loaded yet. The number is not gone; try again.'
     delete:
       operationId: removeDevice
       tags:
@@ -519,11 +533,27 @@ paths:
           description: Device ID
       responses:
         '200':
-          description: OK
+          description: >-
+            Done here. results.whatsapp_logged_out is true only when WhatsApp confirmed
+            the logout (WTF). When false, what was here is gone all the same, but the
+            phone may still list this server: log it out in WhatsApp, under Settings,
+            Linked devices.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/GenericResponse'
+                allOf:
+                  - $ref: '#/components/schemas/GenericResponse'
+                  - type: object
+                    properties:
+                      results:
+                        type: object
+                        properties:
+                          device_id:
+                            type: string
+                            example: 'my-device-id'
+                          whatsapp_logged_out:
+                            type: boolean
+                            example: true
         '404':
           description: Device not found
           content:
@@ -637,11 +667,27 @@ paths:
           description: Device ID
       responses:
         '200':
-          description: OK
+          description: >-
+            Done here. results.whatsapp_logged_out is true only when WhatsApp confirmed
+            the logout (WTF). When false, what was here is gone all the same, but the
+            phone may still list this server: log it out in WhatsApp, under Settings,
+            Linked devices.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/GenericResponse'
+                allOf:
+                  - $ref: '#/components/schemas/GenericResponse'
+                  - type: object
+                    properties:
+                      results:
+                        type: object
+                        properties:
+                          device_id:
+                            type: string
+                            example: 'my-device-id'
+                          whatsapp_logged_out:
+                            type: boolean
+                            example: true
         '404':
           description: Device not found
           content:
@@ -716,6 +762,137 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorNotFound'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+        '503':
+          description: 'DEVICES_LOADING (WTF): the saved numbers could not be loaded yet. The number is not gone; try again.'
+
+  /api-keys/current:
+    delete:
+      operationId: revokeCurrentApiKey
+      tags:
+        - app
+      summary: Revoke the API key making this call (WTF)
+      description: Multi-user mode only. Works for a key of any scope. The key stops working at once.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Revoked
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: integer
+                    example: 200
+                  code:
+                    type: string
+                    example: SUCCESS
+                  message:
+                    type: string
+                    example: API key revoked
+                  results:
+                    type: object
+                    properties:
+                      name:
+                        type: string
+                        example: JoynUs
+        '400':
+          description: 'NO_API_KEY: the call was made with a browser session, not a key'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '401':
+          description: The key is unknown or already revoked
+  /devices/{device_id}/send-only:
+    put:
+      operationId: setDeviceSendOnly
+      tags:
+        - device
+      summary: Turn send only on or off for a number (WTF)
+      description: >-
+        A send-only number sends as usual, scheduled sends included (scheduled forwards end
+        as failed), and nothing it says or receives is stored, forwarded or logged. Contact
+        names, message ids, their chat and sender, and keys do stay in the WhatsApp
+        library's own store. The setting applies to every link the account has of the number. Turning it on deletes the messages,
+        chats, reactions, edits, polls, history files and (in multi-user mode) media
+        stored for the number, and the text of its finished scheduled sends. Pending
+        scheduled sends stay. While something is stored, the call answers 409
+        SEND_ONLY_CONFIRM_DELETE and changes nothing until confirm_delete is true.
+        Turning it off stores from then on.
+      parameters:
+        - name: device_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Device ID
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [send_only]
+              properties:
+                send_only:
+                  type: boolean
+                  example: true
+                confirm_delete:
+                  type: boolean
+                  default: false
+                  description: The person has agreed to deleting what is stored for the number.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: string
+                    example: SUCCESS
+                  message:
+                    type: string
+                    example: Send only updated
+                  status:
+                    type: integer
+                    example: 200
+                  results:
+                    type: object
+                    properties:
+                      device_id:
+                        type: string
+                        example: 'my-device-id'
+                      send_only:
+                        type: boolean
+                        example: true
+        '400':
+          description: send_only is missing or is not true or false (BAD_REQUEST)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '404':
+          description: No such device, or it is another account's
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorNotFound'
+        '409':
+          description: Refused; nothing has changed. The code says why.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorSendOnly'
         '500':
           description: Internal Server Error
           content:
@@ -1169,6 +1346,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '502':
+          description: 'LOOKUP_FAILED (WTF): WhatsApp did not answer whether the number uses it. It says nothing about the number; try again.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorLookupFailed'
         '500':
           description: Internal Server Error
           content:
@@ -1259,6 +1442,14 @@ paths:
                   type: boolean
                   example: false
                   description: Show the reshare button to status viewers. Requires `phone` to be `status@broadcast`; GOWA rejects the field for any other recipient.
+                link_preview:
+                  type: boolean
+                  default: false
+                  description: >-
+                    WTF: add a preview card for the first link in the message. The text is
+                    not changed. The page is fetched by the server (never from a private
+                    address); if that takes more than 4 seconds or fails, the message is
+                    sent without a card.
       responses:
         '200':
           description: OK
@@ -1272,6 +1463,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '502':
+          description: 'LOOKUP_FAILED (WTF): WhatsApp did not answer whether the number uses it. It says nothing about the number; try again.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorLookupFailed'
         '500':
           description: Internal Server Error
           content:
@@ -2200,6 +2397,13 @@ paths:
                   type: string
                   example: '6289685024051@s.whatsapp.net'
                   description: Phone number with country code
+                sender:
+                  type: string
+                  example: '6289685024051'
+                  description: >-
+                    Phone number or JID of the person who sent the message (WTF). Needed only when
+                    no copy of it is stored here. A send-only number needs it for every message it
+                    did not send itself in the last three days.
       responses:
         '200':
           description: OK
@@ -2213,6 +2417,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          description: The number is send only, the message is not one it is known to have sent, and no sender was given (SEND_ONLY, WTF)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorSendOnly'
         '500':
           description: Internal Server Error
           content:
@@ -2290,6 +2500,13 @@ paths:
                   type: string
                   example: "🙏"
                   description: Emoji to react
+                sender:
+                  type: string
+                  example: '6289685024051'
+                  description: >-
+                    Phone number or JID of the person who sent the message (WTF). Needed only when
+                    no copy of it is stored here. A send-only number needs it for every message it
+                    did not send itself in the last three days.
       responses:
         '200':
           description: OK
@@ -2303,6 +2520,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          description: The number is send only, the message is not one it is known to have sent, and no sender was given (SEND_ONLY, WTF)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorSendOnly'
         '500':
           description: Internal Server Error
           content:
@@ -2357,6 +2580,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          description: The number is send only and is not known to have sent that message in the last three days (SEND_ONLY, WTF)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorSendOnly'
         '500':
           description: Internal Server Error
           content:
@@ -2452,6 +2681,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          description: The number is send only, so there is nothing here to read (SEND_ONLY, WTF)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorSendOnly'
         '500':
           description: Internal Server Error
           content:
@@ -2602,6 +2837,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          description: The number is send only, so there is nothing here to read (SEND_ONLY, WTF)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorSendOnly'
         '500':
           description: Internal Server Error
           content:
@@ -2686,6 +2927,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorNotFound'
+        '409':
+          description: The number is send only, so there is nothing here to read (SEND_ONLY, WTF)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorSendOnly'
         '500':
           description: Internal Server Error
           content:
@@ -2802,6 +3049,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          description: The number is send only, so there is nothing here to read (SEND_ONLY, WTF)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorSendOnly'
         '500':
           description: Internal Server Error
           content:
@@ -2896,6 +3149,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorNotFound'
+        '409':
+          description: The number is send only, so there is nothing here to read (SEND_ONLY, WTF)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorSendOnly'
         '500':
           description: Internal Server Error
           content:
@@ -2957,6 +3216,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorUnauthorized'
+        '409':
+          description: The number is send only, so there is nothing here to read (SEND_ONLY, WTF)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorSendOnly'
         '500':
           description: Internal Server Error
           content:
@@ -3986,6 +4251,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          description: The number is send only, so there is nothing here to read (SEND_ONLY, WTF)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorSendOnly'
         '500':
           description: Internal Server Error
           content:
@@ -4034,6 +4305,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          description: The number is send only, so there is nothing here to read (SEND_ONLY, WTF)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorSendOnly'
         '500':
           description: Message lookup or media download failed
           content:
@@ -4086,7 +4363,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
         '409':
-          description: Sync already in progress
+          description: Sync already in progress, or the number is send only and has nothing stored to copy (code SEND_ONLY, WTF)
           content:
             application/json:
               schema:
@@ -4397,7 +4674,25 @@ components:
       description: >-
         WTF multi-user mode only: a personal API key (wtfk_...) made on the
         Account page. It acts as its owner on their own numbers only. Basic
-        Auth is off in multi-user mode.
+        Auth is off in multi-user mode. A key made for one number may only call
+        GET /devices (its own number), GET /devices/{device_id} and its /status,
+        GET /user/check, POST /send/{message,image,link}, and DELETE
+        /api-keys/current. It sends only to a phone number (digits, or
+        digits@s.whatsapp.net), and only with these fields: phone, message, caption,
+        link, link_preview, image, image_url, view_once, compress, hd, duration,
+        is_forwarded, device_id. Anything else answers 403 KEY_SCOPE_REFUSED,
+        reply_message_id, mentions and scheduled_at included; an @number in the text
+        mentions nobody. Naming another device in the path, a header, the query or
+        the body answers 404 NOT_FOUND. It needs no X-Device-Id. A JSON or form body
+        over 512 KB answers 413 BODY_TOO_LARGE, and one that cannot be read, or is
+        nested over 32 levels deep, 400 BAD_REQUEST. A 5xx tells it what to do, not
+        what went wrong. It stops working (401) when its number is removed or replaced.
+
+        Every refusal is JSON with a code. 401: UNAUTHENTICATED (no key),
+        INVALID_API_KEY (unknown, revoked or ended). 403: KEY_SCOPE_REFUSED. 404:
+        NOT_FOUND, or DEVICE_NOT_FOUND for a device named on a send or lookup with an
+        ordinary key. 405: METHOD_NOT_ALLOWED. 503: DEVICES_LOADING (the server could
+        not load its numbers yet; the number is not gone, try again).
   schemas:
     ChatwootDeviceConfig:
       type: object
@@ -5100,6 +5395,10 @@ components:
               type: string
               format: date-time
               example: '2024-01-01T00:00:00Z'
+            send_only:
+              type: boolean
+              description: WTF. The number sends but keeps nothing. Always present.
+              example: false
             webhook_url:
               type: string
               description: Device-specific webhook URL echoed when provided on create
@@ -5154,6 +5453,29 @@ components:
             is_logged_in:
               type: boolean
               example: true
+            send_only:
+              type: boolean
+              description: WTF. The number sends but keeps nothing. Always present.
+              example: false
+            link:
+              type: string
+              enum: [unlinked, checking, linked, refused]
+              description: >-
+                WTF. Whether the number in this slot may be used. After a scan wait for
+                linked: it is checking until the number has been accepted, while state may
+                already say logged_in. A refused link is logged out. Always present.
+              example: linked
+            link_refusal:
+              type: string
+              enum: [duplicate, unreadable, send_only]
+              description: >-
+                WTF. Only with link refused. duplicate: the number is linked to another
+                account. unreadable: the number could not be confirmed. send_only: it is the
+                sign-in number, which cannot be send only.
+            link_refused_at:
+              type: string
+              format: date-time
+              description: WTF. Only with link refused.
     DeviceLoginResponse:
       type: object
       properties:
@@ -5222,6 +5544,29 @@ components:
           type: string
           format: date-time
           example: '2024-01-01T00:00:00Z'
+        send_only:
+          type: boolean
+          description: WTF. The number sends but keeps nothing. Always present.
+          example: false
+        link:
+          type: string
+          enum: [unlinked, checking, linked, refused]
+          description: >-
+            WTF. Whether the number in this slot may be used. After a scan wait for
+            linked: it is checking until the number has been accepted, while state may
+            already say logged_in. A refused link is logged out. Always present.
+          example: linked
+        link_refusal:
+          type: string
+          enum: [duplicate, unreadable, send_only]
+          description: >-
+            WTF. Only with link refused. duplicate: the number is linked to another
+            account. unreadable: the number could not be confirmed. send_only: it is the
+            sign-in number, which cannot be send only.
+        link_refused_at:
+          type: string
+          format: date-time
+          description: WTF. Only with link refused.
 
     LoginWithCodeResponse:
       type: object
@@ -5397,6 +5742,41 @@ components:
           type: object
           example: null
           description: 'additional data'
+    ErrorSendOnly:
+      type: object
+      description: A request refused because of a number's send only setting (WTF).
+      properties:
+        status:
+          type: integer
+          example: 409
+        code:
+          type: string
+          enum: [SEND_ONLY, SEND_ONLY_CONFIRM_DELETE, SEND_ONLY_SERVICE_NUMBER, SEND_ONLY_NUMBER_IN_USE]
+          description: >-
+            SEND_ONLY: the request reads, or acts on a stored copy of, messages the number
+            does not keep, or a message it is not known to have sent. SEND_ONLY_CONFIRM_DELETE: turning it on would delete what is
+            stored; send confirm_delete true. SEND_ONLY_SERVICE_NUMBER: the sign-in number
+            cannot be send only. SEND_ONLY_NUMBER_IN_USE: another account has the same
+            number linked.
+        message:
+          type: string
+          example: 'This number is send only: its chats, messages and media are not kept here.'
+        results:
+          type: object
+          nullable: true
+          example: null
+    ErrorLookupFailed:
+      type: object
+      properties:
+        status:
+          type: integer
+          example: 502
+        code:
+          type: string
+          example: LOOKUP_FAILED
+        message:
+          type: string
+          example: WhatsApp did not answer whether this number uses it. Try again.
     ErrorNotFound:
       type: object
       properties:

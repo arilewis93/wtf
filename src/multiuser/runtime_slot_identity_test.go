@@ -71,7 +71,10 @@ func TestAnAcceptedLinkClearsAnEarlierRefusal(t *testing.T) {
 	deadline := time.Now().Add(6 * time.Second)
 	for time.Now().Before(deadline) {
 		slots, _ := rt.Store.SlotsOf(ctx, bob.ID)
-		if slots["d_ok"].Refusal == "" {
+		if slots["d_ok"].AcceptedJID != "" {
+			if slots["d_ok"].Refusal != "" {
+				t.Fatalf("still refused: %+v", slots["d_ok"])
+			}
 			if slots["d_ok"].LastPhone != "27825550178" {
 				t.Fatalf("identity not recorded: %+v", slots["d_ok"])
 			}

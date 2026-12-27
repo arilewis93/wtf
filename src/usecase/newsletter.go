@@ -18,7 +18,25 @@ import (
 	"go.mau.fi/whatsmeow/types"
 )
 
-type serviceNewsletter struct{}
+type serviceNewsletter struct {
+	// Tests replace these two; nil means the real thing.
+	validateJIDFn func(client *whatsmeow.Client, jid string) (types.JID, error)
+	getMessagesFn func(ctx context.Context, client *whatsmeow.Client, jid types.JID, params *whatsmeow.GetNewsletterMessagesParams) ([]*types.NewsletterMessage, error)
+}
+
+func (service serviceNewsletter) validateJID(client *whatsmeow.Client, jid string) (types.JID, error) {
+	if service.validateJIDFn != nil {
+		return service.validateJIDFn(client, jid)
+	}
+	return utils.ValidateJidWithLogin(client, jid)
+}
+
+func (service serviceNewsletter) getMessages(ctx context.Context, client *whatsmeow.Client, jid types.JID, params *whatsmeow.GetNewsletterMessagesParams) ([]*types.NewsletterMessage, error) {
+	if service.getMessagesFn != nil {
+		return service.getMessagesFn(ctx, client, jid, params)
+	}
+	return client.GetNewsletterMessages(ctx, jid, params)
+}
 
 func NewNewsletterService() domainNewsletter.INewsletterUsecase {
 	return &serviceNewsletter{}
@@ -43,6 +61,9 @@ func (service serviceNewsletter) Unfollow(ctx context.Context, request domainNew
 }
 
 func (service serviceNewsletter) GetMessages(ctx context.Context, request domainNewsletter.GetMessagesRequest) (response domainNewsletter.GetMessagesResponse, err error) {
+	if err = refuseSendOnly(ctx); err != nil { // WTF
+		return response, err
+	}
 	if err = validations.ValidateGetNewsletterMessages(ctx, &request); err != nil {
 		return response, err
 	}
@@ -86,6 +107,9 @@ func (service serviceNewsletter) GetMessages(ctx context.Context, request domain
 }
 
 func (service serviceNewsletter) DownloadMedia(ctx context.Context, request domainNewsletter.DownloadMediaRequest) (response domainNewsletter.DownloadMediaResponse, err error) {
+	if err = refuseSendOnly(ctx); err != nil { // WTF
+		return response, err
+	}
 	if err = validations.ValidateDownloadNewsletterMedia(ctx, request); err != nil {
 		return response, err
 	}
@@ -95,12 +119,12 @@ func (service serviceNewsletter) DownloadMedia(ctx context.Context, request doma
 		return response, pkgError.ErrWaCLI
 	}
 
-	JID, err := utils.ValidateJidWithLogin(client, request.NewsletterID)
+	JID, err := service.validateJID(client, request.NewsletterID)
 	if err != nil {
 		return response, err
 	}
 
-	messages, err := client.GetNewsletterMessages(ctx, JID, &whatsmeow.GetNewsletterMessagesParams{
+	messages, err := service.getMessages(ctx, client, JID, &whatsmeow.GetNewsletterMessagesParams{
 		Count:  1,
 		Before: types.MessageServerID(request.ServerID + 1),
 	})
@@ -125,9 +149,12 @@ func (service serviceNewsletter) DownloadMedia(ctx context.Context, request doma
 		return response, fmt.Errorf("failed to create media directory: %w", err)
 	}
 
-	extractedMedia, err := utils.ExtractMedia(ctx, client, dateDir, downloadable)
+	extractedMedia, err := extractMedia(ctx, client, dateDir, downloadable)
 	if err != nil {
 		return response, fmt.Errorf("failed to download newsletter media: %w", err)
+	}
+	if err = dropIfSendOnly(ctx, extractedMedia.MediaPath); err != nil { // WTF
+		return response, err
 	}
 
 	fileInfo, statErr := os.Stat(extractedMedia.MediaPath)

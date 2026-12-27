@@ -161,6 +161,10 @@ func describe(e store.AuditRow, users map[string]store.User) []wordPart {
 		return []wordPart{w("An unfinished link of "), u, w(" was removed after an hour")}
 	case "device_renamed":
 		return []wordPart{u, w(" renamed a number")}
+	case "send_only_on":
+		return []wordPart{u, w(" made a number send only")}
+	case "send_only_off":
+		return []wordPart{u, w(" turned off send only for a number")}
 	case "device_link_refused_duplicate":
 		return []wordPart{u, w(" tried to link a number that's already linked to another account")}
 	case "device_link_refused_unreadable_number", "device_link_refused_lookup_failed":

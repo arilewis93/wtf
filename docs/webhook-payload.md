@@ -31,6 +31,9 @@ The following events can be received via webhook:
 | `newsletter.mute`    | Newsletter mute setting changed                         |
 | `call.offer`         | Incoming call received                                  |
 
+A number set to **send only** (WTF) sends no webhook events of any kind, message or otherwise. Its connection state is
+at `GET /devices/{device_id}/status`.
+
 ## Event Filtering
 
 You can configure which events are forwarded to your webhook using the `WHATSAPP_WEBHOOK_EVENTS` environment variable or
@@ -1012,6 +1015,9 @@ app.post('/webhook', async (req, res) => {
 5. The call is rejected on WhatsApp, and the caller sees a "declined" status
 
 ## Media Messages
+
+In multi-user mode (WTF) automatic download is always off, so media arrives as the object with the URL.
+Fetch the file with `GET /message/{message_id}/download`.
 
 ### Image Message
 

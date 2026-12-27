@@ -102,7 +102,7 @@ func (h *AppHandler) handleApp(ctx context.Context, request mcpg.CallToolRequest
 		if err := h.appService.Logout(ctx, deviceID); err != nil {
 			return mcpg.NewToolResultError(err.Error()), nil
 		}
-		return mcpg.NewToolResultText(fmt.Sprintf("Logged out device %s successfully", deviceID)), nil
+		return mcpg.NewToolResultText(fmt.Sprintf("Logged out device %s here. If the phone still lists this server in WhatsApp, under Settings, Linked devices, log it out there.", deviceID)), nil
 	case "reconnect":
 		if err := h.appService.Reconnect(ctx, deviceID); err != nil {
 			return mcpg.NewToolResultError(err.Error()), nil

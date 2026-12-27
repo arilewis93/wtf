@@ -104,7 +104,7 @@ func GuardDuplicatePhone(ctx context.Context, src PairSource, st OwnerLookup, de
 func refuse(ctx context.Context, src PairSource, st OwnerLookup, userID, deviceID, action string, cause error) (bool, error) {
 	_ = st.Audit(ctx, store.AuditEvent{UserID: userID, Action: action, DeviceID: deviceID})
 	// The slot keeps the reason, so its row can say why it is not linked
-	// until the next accepted link clears it.
+	// until somebody scans it again.
 	reason := store.RefusalUnreadable
 	if action == "device_link_refused_duplicate" {
 		reason = store.RefusalDuplicate

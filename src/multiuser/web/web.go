@@ -36,6 +36,7 @@ var iconsFS embed.FS
 var tmpl = template.Must(template.New("").Funcs(template.FuncMap{
 	"ago":   humanAgo,
 	"dict":  templateDict,
+	"list":  func(items ...string) []string { return items },
 	"icon":  icon,
 	"phone": displayPhone,
 	"since": func(t time.Time) string { return humanAgo(&t) },
@@ -272,7 +273,7 @@ func extOf(name string) string {
 // machinePrefixes answer in JSON. Everything else is a page a person reads.
 var machinePrefixes = []string{"/auth/passkey/", "/ui/devices/", "/app/", "/send/", "/user/", "/message/",
 	"/chat/", "/chats", "/group/", "/newsletter/", "/devices", "/call/", "/schedule", "/mcp", "/health",
-	"/files/", "/oauth/token", "/oauth/register", "/.well-known/", "/chatwoot/", "/ws"}
+	"/files/", "/api-keys/", "/admin/api/", "/oauth/token", "/oauth/register", "/.well-known/", "/chatwoot/", "/ws"}
 
 // NotFoundPages answers a browser's GET for a page that no route serves with
 // the styled 404 page. It sits after every page route and before the API
@@ -326,8 +327,14 @@ func ErrorHandler(d Deps) fiber.ErrorHandler {
 		} else {
 			logrus.WithError(err).Errorf("[WTF] unhandled on %s", c.Path())
 		}
-		if IsMachinePath(c.Path()) {
-			return c.Status(code).JSON(fiber.Map{"status": code, "code": "ERROR", "message": msg})
+		// The server gave up while reading this request, a form cut off half way for
+		// one, and with it goes all that says who sent it: a program, most likely.
+		unread := len(c.Request().Header.Host()) == 0
+		if unread && code == fiber.StatusBadRequest {
+			msg = "send the body as valid JSON or as a form"
+		}
+		if unread || IsMachinePath(c.Path()) || c.Get(fiber.HeaderAuthorization) != "" {
+			return c.Status(code).JSON(fiber.Map{"status": code, "code": errorCode(code), "message": msg})
 		}
 		return d.render(c, code, "error.html", "Error", map[string]any{"Message": msg, "Code": code})
 	}
@@ -362,5 +369,23 @@ func humanAgo(t *time.Time) string {
 			return "1 day ago"
 		}
 		return fmt.Sprintf("%d days ago", n)
+	}
+}
+
+// errorCode names a refusal the router itself gives.
+func errorCode(status int) string {
+	switch status {
+	case fiber.StatusBadRequest:
+		return "BAD_REQUEST"
+	case fiber.StatusNotFound:
+		return "NOT_FOUND"
+	case fiber.StatusMethodNotAllowed:
+		return "METHOD_NOT_ALLOWED"
+	case fiber.StatusRequestEntityTooLarge:
+		return "BODY_TOO_LARGE"
+	case fiber.StatusInternalServerError:
+		return "INTERNAL_ERROR"
+	default:
+		return "ERROR"
 	}
 }

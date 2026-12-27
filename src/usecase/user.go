@@ -1,11 +1,9 @@
 package usecase
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"image"
 	"sync"
 	"time"
 
@@ -15,7 +13,6 @@ import (
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
-	"github.com/disintegration/imaging"
 	"github.com/sirupsen/logrus"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
@@ -327,44 +324,12 @@ func (service serviceUser) ChangeAvatar(ctx context.Context, request domainUser.
 	}
 	defer file.Close()
 
-	// Read original image
-	srcImage, err := imaging.Decode(file)
+	picture, err := squareAvatar(ctx, file)
 	if err != nil {
-		return fmt.Errorf("failed to decode image: %v", err)
+		return err
 	}
 
-	// Get original dimensions
-	bounds := srcImage.Bounds()
-	width := bounds.Dx()
-	height := bounds.Dy()
-
-	// Calculate new dimensions for 1:1 aspect ratio
-	size := width
-	if height < width {
-		size = height
-	}
-	if size > 640 {
-		size = 640
-	}
-
-	// Create a square crop from the center
-	left := (width - size) / 2
-	top := (height - size) / 2
-	croppedImage := imaging.Crop(srcImage, image.Rect(left, top, left+size, top+size))
-
-	// Resize if needed
-	if size > 640 {
-		croppedImage = imaging.Resize(croppedImage, 640, 640, imaging.Lanczos)
-	}
-
-	// Convert to bytes
-	var buf bytes.Buffer
-	err = imaging.Encode(&buf, croppedImage, imaging.JPEG, imaging.JPEGQuality(80))
-	if err != nil {
-		return fmt.Errorf("failed to encode image: %v", err)
-	}
-
-	_, err = client.SetGroupPhoto(ctx, types.JID{}, buf.Bytes())
+	_, err = client.SetGroupPhoto(ctx, types.JID{}, picture)
 	if err != nil {
 		return err
 	}
@@ -393,11 +358,14 @@ func (service serviceUser) IsOnWhatsApp(ctx context.Context, request domainUser.
 	}
 	utils.MustLogin(client)
 
-	utils.SanitizePhone(&request.Phone)
+	return lookUpNumber(client, request.Phone)
+}
 
-	response.IsOnWhatsApp = utils.IsOnWhatsapp(client, request.Phone)
-
-	return response, nil
+// lookUpNumber asks WhatsApp about phone; no answer is an error (WTF).
+func lookUpNumber(client *whatsmeow.Client, phone string) (response domainUser.CheckResponse, err error) {
+	utils.SanitizePhone(&phone)
+	response.IsOnWhatsApp, err = utils.IsOnWhatsapp(client, phone)
+	return response, err
 }
 
 func (service serviceUser) BusinessProfile(ctx context.Context, request domainUser.BusinessProfileRequest) (response domainUser.BusinessProfileResponse, err error) {

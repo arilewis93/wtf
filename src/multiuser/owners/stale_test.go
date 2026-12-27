@@ -17,14 +17,14 @@ type removeRecorder struct {
 	removed []string
 }
 
-func (r *removeRecorder) RemoveDevice(_ context.Context, id string) error {
+func (r *removeRecorder) RemoveDevice(_ context.Context, id string) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.removed = append(r.removed, id)
 	if id == "d_gone" {
-		return pkgError.ErrDeviceNotFound
+		return false, pkgError.ErrDeviceNotFound
 	}
-	return nil
+	return false, nil
 }
 
 func staleStore(t *testing.T) (*store.Store, time.Time) {

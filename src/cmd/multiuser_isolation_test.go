@@ -59,6 +59,8 @@ var publicRoutes = map[string]bool{
 	// the session's CSRF token, then a signed-in active user (else 303 to
 	// sign-in), then an explicit approve.
 	"POST /oauth/authorize": true,
+	// Uploads go by the one-time ticket in the path.
+	"PUT /uploads/:id": true, "GET /uploads/:id/*": true,
 }
 
 func TestEveryRouteIsGatedAndOwnerScoped(t *testing.T) {
@@ -91,6 +93,9 @@ func TestEveryRouteIsGatedAndOwnerScoped(t *testing.T) {
 		// 2. Alice aiming at Bob's device: never reaches a handler.
 		if !strings.Contains(r.Path, ":device_id") && !strings.Contains(r.Path, ":id") && !isDeviceScoped(r.Path) {
 			continue
+		}
+		if key == "DELETE /api-keys/current" || strings.HasPrefix(r.Path, "/uploads/") {
+			continue // names no device; a session is told it has no key
 		}
 		req := newScopedRequest(r.Method, path, key)
 		req.Header.Set(middleware.DeviceIDHeader, "d_bob")

@@ -128,6 +128,7 @@
      comes back as this form again (confirm_form) and Busy is what the button
      says while the request runs. HX posts with htmx too, into the opener's
      data-dialog-target (a row), and closes the dialog when it answers.
+     Hidden (a dict) adds fixed fields to the form.
      Primary draws a confirmation that is not destructive (Let in). Cancel takes focus first so an accidental
      Enter never destroys anything. */}}
 {{define "confirm"}}
@@ -139,6 +140,7 @@
 {{define "confirm_form"}}
   <form method="post" action="{{.Action}}" class="dialog-panel"{{if .Busy}} aria-live="polite"{{end}}{{if or .Typed .HX}} hx-post="{{.Action}}" hx-target="{{or .Target "this"}}" hx-swap="outerHTML" hx-disabled-elt="find button"{{if .HX}} data-close-on-success{{end}}{{end}}>
     <input type="hidden" name="csrf" value="{{.CSRF}}">
+    {{range $name, $value := .Hidden}}<input type="hidden" name="{{$name}}" value="{{$value}}">{{end}}
     {{if .Status}}<input type="hidden" name="status" value="{{.Status}}">{{end}}
     <div class="dialog-body">
       <span class="badge-icon {{if .Primary}}badge-icon-brand{{else}}badge-icon-danger{{end}}" aria-hidden="true">{{icon .Icon}}</span>

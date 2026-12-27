@@ -230,3 +230,5 @@ func TestLoadExistingDevices_OrphanAdoptionCanBeDisabled(t *testing.T) {
 		t.Fatalf("expected the unpaired slot plus the session's own instance, got %d", got)
 	}
 }
+
+func (r *deleteForMeRepo) DeviceSendOnly(...string) (bool, bool, error) { return false, false, nil }

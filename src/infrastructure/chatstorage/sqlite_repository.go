@@ -1629,6 +1629,10 @@ func (r *SQLiteRepository) DeleteDeviceData(deviceID string) error {
 		return fmt.Errorf("failed to delete device scheduled sends: %w", err)
 	}
 
+	if _, err := tx.Exec(`DELETE FROM send_only_sent_ids WHERE device_id = ?`, deviceID); err != nil { // WTF
+		return fmt.Errorf("failed to delete device sent ids: %w", err)
+	}
+
 	// Delete messages after dependent rows via direct device_id filter.
 	if _, err := tx.Exec(`DELETE FROM messages WHERE device_id = ?`, deviceID); err != nil {
 		return fmt.Errorf("failed to delete device messages: %w", err)
@@ -1884,10 +1888,11 @@ func (r *SQLiteRepository) SaveDeviceRecord(record *domainChatStorage.DeviceReco
 	return err
 }
 
-// ListDeviceRecords returns all registered devices.
+// ListDeviceRecords returns all registered devices, those whose row cannot be
+// read marked Unreadable.
 func (r *SQLiteRepository) ListDeviceRecords() ([]*domainChatStorage.DeviceRecord, error) {
 	rows, err := r.db.Query(`
-		SELECT device_id, display_name, jid, COALESCE(ad_jid, ''), created_at, updated_at
+		SELECT COALESCE(device_id, ''), COALESCE(display_name, ''), COALESCE(jid, ''), COALESCE(ad_jid, ''), COALESCE(send_only, FALSE), created_at, updated_at
 		FROM devices
 		ORDER BY created_at ASC
 	`)
@@ -1899,8 +1904,15 @@ func (r *SQLiteRepository) ListDeviceRecords() ([]*domainChatStorage.DeviceRecor
 	var records []*domainChatStorage.DeviceRecord
 	for rows.Next() {
 		var rec domainChatStorage.DeviceRecord
-		if err := rows.Scan(&rec.DeviceID, &rec.DisplayName, &rec.JID, &rec.ADJID, &rec.CreatedAt, &rec.UpdatedAt); err != nil {
-			return nil, err
+		err := rows.Scan(&rec.DeviceID, &rec.DisplayName, &rec.JID, &rec.ADJID, &rec.SendOnly, &rec.CreatedAt, &rec.UpdatedAt)
+		if err != nil || strings.TrimSpace(rec.DeviceID) == "" { // WTF: one damaged row must not hide the rest
+			// Scan fills the columns in order, so whose row it is, is known.
+			rec.Unreadable = true
+			name := rec.DeviceID
+			if name == "" || strings.Contains(name, "@") { // the number itself, and err may quote it too
+				name = "without a name of its own"
+			}
+			logrus.Errorf("[CHATSTORAGE] device %s cannot be read and is held back until its row in devices is repaired", name)
 		}
 		records = append(records, &rec)
 	}
@@ -1916,11 +1928,11 @@ func (r *SQLiteRepository) GetDeviceRecord(deviceID string) (*domainChatStorage.
 
 	rec := &domainChatStorage.DeviceRecord{}
 	err := r.db.QueryRow(`
-		SELECT device_id, display_name, jid, COALESCE(ad_jid, ''), created_at, updated_at
+		SELECT device_id, COALESCE(display_name, ''), COALESCE(jid, ''), COALESCE(ad_jid, ''), COALESCE(send_only, FALSE), created_at, updated_at
 		FROM devices
 		WHERE device_id = ?
 		LIMIT 1
-	`, deviceID).Scan(&rec.DeviceID, &rec.DisplayName, &rec.JID, &rec.ADJID, &rec.CreatedAt, &rec.UpdatedAt)
+	`, deviceID).Scan(&rec.DeviceID, &rec.DisplayName, &rec.JID, &rec.ADJID, &rec.SendOnly, &rec.CreatedAt, &rec.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -1941,7 +1953,7 @@ func (r *SQLiteRepository) GetDeviceRecordByJID(jid string) (*domainChatStorage.
 	}
 
 	rows, err := r.db.Query(`
-		SELECT device_id, display_name, jid, COALESCE(ad_jid, ''), webhook_url, COALESCE(webhook_secret, ''), COALESCE(webhook_events, ''), COALESCE(webhook_insecure_skip_verify, FALSE), created_at, updated_at
+		SELECT COALESCE(device_id, ''), COALESCE(display_name, ''), COALESCE(jid, ''), COALESCE(ad_jid, ''), webhook_url, COALESCE(webhook_secret, ''), COALESCE(webhook_events, ''), COALESCE(webhook_insecure_skip_verify, FALSE), COALESCE(send_only, FALSE), created_at, updated_at
 		FROM devices
 		WHERE jid = ? OR ad_jid = ?
 		LIMIT 2
@@ -1963,6 +1975,7 @@ func (r *SQLiteRepository) GetDeviceRecordByJID(jid string) (*domainChatStorage.
 			&rec.WebhookSecret,
 			&rec.WebhookEvents,
 			&rec.WebhookInsecureSkipVerify,
+			&rec.SendOnly,
 			&rec.CreatedAt,
 			&rec.UpdatedAt,
 		); err != nil {
@@ -2896,7 +2909,7 @@ func (r *SQLiteRepository) runMigration(migration string, version int) error {
 // getMigrations returns all database migrations
 // Compatible with SQLite, MySQL, and PostgreSQL
 func (r *SQLiteRepository) getMigrations() []string {
-	return []string{
+	return append([]string{
 		// Migration 1: Create chats table
 		`CREATE TABLE IF NOT EXISTS chats (
 			jid VARCHAR(255) NOT NULL,
@@ -3167,5 +3180,5 @@ func (r *SQLiteRepository) getMigrations() []string {
 
 		// Migration 49: Persist reply context for live, sent, and history messages.
 		`ALTER TABLE messages ADD COLUMN context_metadata TEXT DEFAULT ''`,
-	}
+	}, sendOnlyMigrations()...) // WTF: migrations 50 to 59
 }

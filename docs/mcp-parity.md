@@ -36,14 +36,24 @@ How the tools are built:
 | Start linking a number | `POST /ui/devices` | `POST /devices` | `wtf_link_number` | reserves a slot within the person's limit and the server cap |
 | Link with a QR code | `GET /ui/devices/:id/qr.png` | `GET /devices/:id/login` | `wtf_link_number` (no `phone`) | returns the QR as an MCP image (PNG) plus its text |
 | Link with a pairing code | `POST /ui/devices/:id/pair-code` | `POST /devices/:id/login/code` | `wtf_link_number` (`phone`) | returns the 8-character code |
+| Link as send only | the Send only box beside the QR and pairing codes | `POST /devices` (`send_only`) | `wtf_link_number` (`send_only`) | in force before the code exists |
 | Continue an unfinished link | `GET /ui/devices/:id/link` | `GET /devices/:id/login` | `wtf_link_number` (`device_id`) | |
 | Reconnect | `POST /ui/devices/:id/reconnect` | `POST /devices/:id/reconnect` | `wtf_reconnect_number` | also `whatsapp_app action=reconnect` |
-| Unlink (remove) | `POST /ui/devices/:id/unlink` | `DELETE /devices/:id` | `wtf_unlink_number` | destructive |
+| Unlink (remove) | `POST /ui/devices/:id/unlink` | `DELETE /devices/:id` | `wtf_unlink_number` | destructive; `whatsapp_logged_out` says whether WhatsApp confirmed it |
 | Rename / clear the name | `POST /ui/devices/:id/label` | `PUT /devices/:id/label` | `wtf_rename_number` | `label: ""` clears it |
+| Turn send only on or off | `POST /ui/devices/:id/send-only` | `PUT /devices/:id/send-only` | `wtf_set_send_only` | destructive; turning it on while something is stored needs `confirm_delete`; never the sign-in number. `GET /devices`, `/devices/:id`, `/devices/:id/status`, `wtf_my_devices` and `wtf_number_status` report `send_only` |
 | Get the webhook | `GET /ui/devices/:id/webhook` | `GET /devices/:id/webhook` | `wtf_get_webhook` | the secret is write-only: only `has_secret` |
 | Set the webhook | `POST /ui/devices/:id/webhook` | `PATCH /devices/:id/webhook` | `wtf_set_webhook` | same guard: public https only, TLS verified |
 | Remove the webhook | `POST /ui/devices/:id/webhook` (`remove=1`) | `PATCH /devices/:id/webhook` | `wtf_remove_webhook` | destructive |
 | Log a number out, keep the slot | — | `POST /devices/:id/logout` | `whatsapp_app action=logout` | |
+
+For a send-only number, every tool and route that reads messages (chats,
+messages, media, older history, channel messages, forward, played) answers
+"This number is send only: its chats, messages and media are not kept here."
+(REST: 409 `SEND_ONLY`), not an empty list. Deleting for everyone or reacting
+to a message it did not send itself in the last three days needs `sender`
+(`whatsapp_message`, REST body field), or gets the same code; so does editing
+one, for which there is no way round.
 
 ## My account (read-only on MCP)
 
@@ -53,7 +63,7 @@ How the tools are built:
 | Retention window | `/` (note under the list) | — | `wtf_my_account` | `retention_hours` and the sentence the page shows |
 | My browser sessions | `/account` | — | `wtf_my_sessions` | never a session id |
 | My connected apps | `/account` | — | `wtf_my_connected_apps` | |
-| My API keys | `/account` | — | `wtf_my_api_keys` | name and first characters only, never a key |
+| My API keys | `/account` | — | `wtf_my_api_keys` | name, first characters, scope and number only, never a key |
 | My passkeys | `/account` | — | `wtf_my_passkeys` | never a credential |
 
 ## Admin (superadmins only)
@@ -66,7 +76,7 @@ How the tools are built:
 | Disable / enable (also unlink) | `POST /admin/users/:id/status` | — | `wtf_admin_set_user_status` | disabling ends sessions, keys and connected apps; `also_unlink` |
 | Set the number limit | `POST /admin/users/:id/limit` | — | `wtf_admin_set_number_limit` | 0 to 20 |
 | Change a user's number | `POST /admin/users/:id/phone` | — | `wtf_admin_change_number` | ends every credential and old sign-in link; never self or an admin |
-| Unlink a user's number | `POST /admin/users/:id/devices/:device/unlink` | — | `wtf_admin_unlink_number` | destructive; only a number that user owns |
+| Unlink a user's number | `POST /admin/users/:id/devices/:device/unlink` | — | `wtf_admin_unlink_number` | destructive; only a number that user owns; `whatsapp_logged_out` as above |
 | Delete a disabled user | `POST /admin/users/:id/delete` | — | `wtf_admin_delete_user` | destructive; `confirm` must be their phone number; never self or the sign-in number's owner |
 | Activity (audit log) | `/admin/activity` | — | `wtf_admin_activity` | paged, optional `user_id`; plain-word sentences, no IPs |
 | Waitlist | `/admin/waitlist` | — | `wtf_admin_waitlist` | waiting or declined, paged, with counts and capacity |
@@ -83,7 +93,7 @@ How the tools are built:
 
 | Capability | GUI | REST | MCP tool | Notes |
 |---|---|---|---|---|
-| Send text, media, location, contact, poll, link, forward | — | `POST /send/*` | `whatsapp_send` | also scheduling |
+| Send text, media, location, contact, poll, link, forward | — | `POST /send/*` | `whatsapp_send` | also scheduling; `link_preview` on text |
 | Scheduled sends | — | `/send/schedules*` | `whatsapp_schedule` | |
 | Message actions (react, edit, revoke, delete, read, played, star, download) | — | `/message/:id/*` | `whatsapp_message` | forward is `whatsapp_send type=forward` |
 | Chats, messages, contacts, archive | — | `GET /chats`, `/chat/:jid/messages`, `/chat/:jid/archive`, `/user/my/contacts` | `whatsapp_chat` | |
@@ -123,5 +133,6 @@ Other REST routes not offered as tools, and why:
 | WhatsApp passkey login | `/app/passkey*` | A browser WebAuthn ceremony with the phone; not something an agent can complete. |
 | Chatwoot settings | `/devices/:id/chatwoot/config`, `/chatwoot/configs` | Only when the operator enables Chatwoot; it stores a third-party API token, which is a credential. |
 | Server version, the app's device list | `GET /app/info`, `GET /app/devices` | The version is in the MCP `initialize` answer (`serverInfo.version`); the numbers are `wtf_my_devices`. |
+| Revoke the calling key | `DELETE /api-keys/current` | Only a key can end itself; an MCP connection is ended under Connected apps. A one-number key never reaches `/mcp`. |
 | Media files | `GET /files/...` | Download links the tools already return (`file_url`); fetched over HTTPS with a session or API key. |
 | Live events | `/ws` | Not served in multi-user mode; webhooks (`wtf_set_webhook`) carry events. |

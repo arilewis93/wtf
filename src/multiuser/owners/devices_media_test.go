@@ -24,7 +24,7 @@ func TestUnlinkRemovesDownloadedMedia(t *testing.T) {
 
 	inner := &innerStub{}
 	svc := NewScopedDevicesCapped(inner, st, nil, root)
-	require.NoError(t, svc.RemoveDevice(auth.WithUser(context.Background(), a), "d_a1"))
+	require.NoError(t, errOf(svc.RemoveDevice(auth.WithUser(context.Background(), a), "d_a1")))
 
 	_, err := os.Lstat(filepath.Join(root, "d_a1"))
 	require.True(t, os.IsNotExist(err), "media for the unlinked device must be removed")
@@ -47,6 +47,6 @@ func TestUnlinkSurvivesAFailedMediaRemoval(t *testing.T) {
 
 	inner := &innerStub{}
 	svc := NewScopedDevicesCapped(inner, st, nil, root)
-	err := svc.RemoveDevice(auth.WithUser(context.Background(), a), "d_a1")
+	err := errOf(svc.RemoveDevice(auth.WithUser(context.Background(), a), "d_a1"))
 	require.NoError(t, err, "unlinking itself must not fail because disk cleanup failed")
 }

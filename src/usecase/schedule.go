@@ -162,6 +162,9 @@ func (s *ScheduleService) validateScheduledPayload(ctx context.Context, messageT
 // validateScheduledForward runs SendForward's storage checks up front so a
 // forward that can never be sent is rejected now rather than when it is due.
 func (s *ScheduleService) validateScheduledForward(ctx context.Context, request domainSend.ForwardRequest) error {
+	if err := refuseSendOnly(ctx); err != nil { // WTF
+		return err
+	}
 	if err := validations.ValidateForwardMessage(ctx, request); err != nil {
 		return err
 	}
@@ -475,7 +478,7 @@ func (s *ScheduleService) deliver(ctx context.Context, job *domainChatStorage.Sc
 	response, err := s.dispatch(ctx, job)
 	if err != nil {
 		var validationErr pkgError.ValidationError
-		if errors.As(err, &validationErr) || errors.Is(err, errScheduledPayload) {
+		if errors.As(err, &validationErr) || errors.Is(err, errScheduledPayload) || errors.Is(err, pkgError.ErrSendOnly) { // WTF: a forward has nothing to copy, now or later
 			_ = s.repo.FailScheduledSend(job.ID, job.LeaseToken, err.Error())
 			s.cleanupAssets(job)
 			return err

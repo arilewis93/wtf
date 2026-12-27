@@ -23,6 +23,7 @@ const sendSchema = `{
     "video_url": {"type": "string", "description": "type=video: URL of the video (mp4/mkv/avi, fetched server-side)"},
     "gif_playback": {"type": "boolean", "description": "type=video: play as looping GIF (default false)"},
     "allow_reshare": {"type": "boolean", "description": "text/image/video: let viewers reshare the status; requires phone status@broadcast (default false)"},
+    "link_preview": {"type": "boolean", "description": "type=text: add a preview card for the first link in the message; the text is not changed, and it is sent without a card if none can be fetched quickly (default false)"},
     "audio_url": {"type": "string", "description": "type=audio: URL of the audio file (fetched server-side)"},
     "ptt": {"type": "boolean", "description": "type=audio: send as voice note (requires ffmpeg server-side, default false)"},
     "file_url": {"type": "string", "description": "type=document: URL of the file; MIME type and filename derived server-side"},
@@ -88,6 +89,7 @@ const messageSchema = `{
     "message_id": {"type": "string", "description": "The WhatsApp message ID"},
     "device_id": {"type": "string", "description": "Act as this device instead of the connection default"},
     "emoji": {"type": "string", "description": "action=react: emoji to react with; empty string removes the reaction"},
+    "sender": {"type": "string", "description": "action=react/revoke: phone number or JID of the person who sent the message. Needed only when this server has no copy of it, as for a send-only number acting on a message it did not send"},
     "message": {"type": "string", "description": "action=edit: replacement text (works ~15 minutes after send)"},
     "link": {"type": "string", "description": "action=edit: optional URL; the edit is sent with a rich link preview for it, like send link (appended to message if absent)"}
   },

@@ -410,6 +410,24 @@
     if (event.detail.successful && host && host.open) host.close();
   });
 
+  // The Send only box saves as it is ticked. It asks for its row to be redrawn
+  // when the list behind the dialog has one, and when the save fails it goes
+  // back to what is saved and says so.
+  document.addEventListener("htmx:configRequest", function (event) {
+    var choice = event.target.closest && event.target.closest("[data-row]");
+    if (choice && document.getElementById(choice.getAttribute("data-row"))) event.detail.parameters.row = "1";
+  });
+  ["htmx:responseError", "htmx:sendError", "htmx:timeout"].forEach(function (name) {
+    document.addEventListener(name, function (event) {
+      var choice = event.target.closest && event.target.closest(".send-only-choice");
+      if (!choice) return;
+      var box = choice.querySelector("input[type=checkbox]");
+      box.checked = box.defaultChecked;
+      var failed = choice.querySelector("[data-save-failed]");
+      if (failed) failed.textContent = failed.getAttribute("data-save-failed");
+    });
+  });
+
   // Type-ahead search (house rule T8): [data-typeahead] asks its form to
   // search 300ms after typing stops, from two digits (or when emptied). The
   // form's hx-sync replaces a request still running; Enter submits at once.

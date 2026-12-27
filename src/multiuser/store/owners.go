@@ -53,6 +53,28 @@ func (s *Store) PhoneClaimedByOtherOwner(ctx context.Context, excludeUserID, pho
 	return n > 0, err
 }
 
+// OthersSlots lists every slot that is not userID's, and says whether one of
+// them holds, or ever held, phone (bare digits; "" is nobody's).
+func (s *Store) OthersSlots(ctx context.Context, userID, phone string) (ids []string, hadPhone bool, err error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT device_id, EXISTS (SELECT 1 FROM slot_numbers n WHERE n.device_id = d.device_id AND n.phone = ?)
+		FROM device_owners d WHERE user_id != ?`, phone, userID)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var held bool
+		if err := rows.Scan(&id, &held); err != nil {
+			return nil, false, err
+		}
+		ids = append(ids, id)
+		hadPhone = hadPhone || held
+	}
+	return ids, hadPhone, rows.Err()
+}
+
 func (s *Store) DevicesOf(ctx context.Context, userID string) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT device_id FROM device_owners WHERE user_id = ? ORDER BY created_at, device_id`, userID)

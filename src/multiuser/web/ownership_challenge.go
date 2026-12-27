@@ -251,7 +251,7 @@ func MountOwnershipChallenge(app *fiber.App, d Deps) {
 		// alone: ErrTooManyKeys must never reach the generic `return err`
 		// below, which answers an opaque 500 instead of telling the caller
 		// what to do.
-		raw, _, err := d.Store.CreateAPIKey(c.Context(), u.ID, "chatter-provisioned")
+		raw, _, err := d.Store.CreateAPIKey(c.Context(), u.ID, provisionedKeyName(c.Context()))
 		if errors.Is(err, store.ErrTooManyKeys) {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 				"status": fiber.StatusBadRequest, "code": "VALIDATION_ERROR",

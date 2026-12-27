@@ -1,17 +1,20 @@
 package rest
 
 import (
+	"context"
+	"time"
+
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
+	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/gofiber/fiber/v3"
 )
 
 type Device struct {
-	Service device.IDeviceUsecase
+	Service domainDevice.IDeviceUsecase
 }
 
-func InitRestDevice(app fiber.Router, service device.IDeviceUsecase) Device {
+func InitRestDevice(app fiber.Router, service domainDevice.IDeviceUsecase) Device {
 	rest := Device{Service: service}
 
 	app.Get("/devices", rest.ListDevices)
@@ -25,6 +28,7 @@ func InitRestDevice(app fiber.Router, service device.IDeviceUsecase) Device {
 	app.Post("/devices/:device_id/logout", rest.LogoutDevice)
 	app.Post("/devices/:device_id/reconnect", rest.ReconnectDevice)
 	app.Get("/devices/:device_id/status", rest.Status)
+	app.Put("/devices/:device_id/send-only", rest.SetSendOnly) // WTF
 	app.Patch("/devices/:device_id/webhook", rest.UpdateDeviceWebhook)
 	app.Get("/devices/:device_id/webhook", rest.GetDeviceWebhook)
 
@@ -63,6 +67,7 @@ func (handler *Device) AddDevice(c fiber.Ctx) error {
 		WebhookSecret             string `json:"webhook_secret"`
 		WebhookEvents             string `json:"webhook_events"`
 		WebhookInsecureSkipVerify bool   `json:"webhook_insecure_skip_verify"`
+		SendOnly                  bool   `json:"send_only"` // WTF
 	}
 
 	if err := c.Bind().Body(&req); err != nil {
@@ -84,7 +89,13 @@ func (handler *Device) AddDevice(c fiber.Ctx) error {
 		}
 	}
 
-	device, err := handler.Service.AddDevice(c.Context(), req.DeviceID, webhook)
+	add := handler.Service.AddDevice
+	if req.SendOnly { // WTF: in force before the caller can ask for a QR code
+		add = func(ctx context.Context, id string, webhook *chatstorage.DeviceWebhookConfig) (*domainDevice.Device, error) {
+			return domainDevice.AddSendOnly(ctx, handler.Service, id, webhook)
+		}
+	}
+	device, err := add(c.Context(), req.DeviceID, webhook)
 	utils.PanicIfNeeded(err)
 
 	result := map[string]any{
@@ -93,6 +104,7 @@ func (handler *Device) AddDevice(c fiber.Ctx) error {
 		"jid":          device.JID,
 		"state":        device.State,
 		"created_at":   device.CreatedAt,
+		"send_only":    device.SendOnly, // WTF
 	}
 	if webhook != nil {
 		result["webhook_url"] = req.WebhookURL
@@ -111,14 +123,14 @@ func (handler *Device) AddDevice(c fiber.Ctx) error {
 
 func (handler *Device) RemoveDevice(c fiber.Ctx) error {
 	deviceID := pathDeviceID(c)
-	err := handler.Service.RemoveDevice(c.Context(), deviceID)
+	loggedOut, err := handler.Service.RemoveDevice(c.Context(), deviceID)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
 		Status:  200,
 		Code:    "SUCCESS",
 		Message: "Device removed",
-		Results: nil,
+		Results: map[string]any{"device_id": deviceID, "whatsapp_logged_out": loggedOut}, // WTF
 	})
 }
 
@@ -157,14 +169,14 @@ func (handler *Device) LoginDeviceWithCode(c fiber.Ctx) error {
 
 func (handler *Device) LogoutDevice(c fiber.Ctx) error {
 	deviceID := pathDeviceID(c)
-	err := handler.Service.LogoutDevice(c.Context(), deviceID)
+	loggedOut, err := handler.Service.LogoutDevice(c.Context(), deviceID)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
 		Status:  200,
 		Code:    "SUCCESS",
 		Message: "Logout requested",
-		Results: nil,
+		Results: map[string]any{"device_id": deviceID, "whatsapp_logged_out": loggedOut}, // WTF
 	})
 }
 
@@ -185,16 +197,22 @@ func (handler *Device) Status(c fiber.Ctx) error {
 	deviceID := pathDeviceID(c)
 	isConnected, isLoggedIn, err := handler.Service.GetStatus(c.Context(), deviceID)
 	utils.PanicIfNeeded(err)
+	device, err := handler.Service.GetDevice(c.Context(), deviceID) // WTF: for send_only
+	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
 		Status:  200,
 		Code:    "SUCCESS",
 		Message: "Device status",
-		Results: map[string]any{
-			"device_id":    deviceID,
-			"is_connected": isConnected,
-			"is_logged_in": isLoggedIn,
-		},
+		Results: struct { // WTF: Device's own fields for the link, spelled once more
+			DeviceID      string                 `json:"device_id"`
+			IsConnected   bool                   `json:"is_connected"`
+			IsLoggedIn    bool                   `json:"is_logged_in"`
+			SendOnly      bool                   `json:"send_only"`
+			Link          domainDevice.LinkState `json:"link"`
+			LinkRefusal   string                 `json:"link_refusal,omitempty"`
+			LinkRefusedAt *time.Time             `json:"link_refused_at,omitempty"`
+		}{deviceID, isConnected, isLoggedIn, device.SendOnly, device.Link, device.LinkRefusal, device.LinkRefusedAt},
 	})
 }
 
@@ -287,5 +305,33 @@ func (handler *Device) GetDeviceWebhook(c fiber.Ctx) error {
 				return false
 			}(),
 		},
+	})
+}
+
+// SetSendOnly handles PUT /devices/:device_id/send-only (WTF).
+func (handler *Device) SetSendOnly(c fiber.Ctx) error {
+	deviceID := pathDeviceID(c)
+	var req struct {
+		SendOnly      *bool `json:"send_only"`
+		ConfirmDelete bool  `json:"confirm_delete"`
+	}
+	if err := c.Bind().Body(&req); err != nil || req.SendOnly == nil {
+		// Another user's number is a 404 whatever the body.
+		_, err := handler.Service.GetDevice(c.Context(), deviceID)
+		utils.PanicIfNeeded(err)
+		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{
+			Status:  400,
+			Code:    "BAD_REQUEST",
+			Message: "Send send_only as true or false",
+		})
+	}
+	err := handler.Service.SetSendOnly(c.Context(), deviceID, domainDevice.SendOnlyChange{On: *req.SendOnly, ConfirmDelete: req.ConfirmDelete})
+	utils.PanicIfNeeded(err)
+
+	return c.JSON(utils.ResponseData{
+		Status:  200,
+		Code:    "SUCCESS",
+		Message: "Send only updated",
+		Results: map[string]any{"device_id": deviceID, "send_only": *req.SendOnly},
 	})
 }

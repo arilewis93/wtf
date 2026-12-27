@@ -166,6 +166,29 @@ var migrations = []string{
 		attempts INTEGER NOT NULL DEFAULT 0,
 		expires_at TIMESTAMP NOT NULL,
 		used_at TIMESTAMP NULL)`,
+	// One-number keys (ScopeNumber). The triggers end a number's keys with
+	// it, whichever statement removes the slot, gives it another number or
+	// another owner.
+	`ALTER TABLE api_keys ADD COLUMN device_id TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE api_keys ADD COLUMN device_phone TEXT NOT NULL DEFAULT ''`,
+	`CREATE TRIGGER api_keys_number_removed AFTER DELETE ON device_owners BEGIN
+		UPDATE api_keys SET revoked_at = CURRENT_TIMESTAMP WHERE device_id = OLD.device_id AND revoked_at IS NULL; END`,
+	`CREATE TRIGGER api_keys_number_changed AFTER UPDATE OF last_phone, user_id ON device_owners
+		WHEN NEW.last_phone IS NOT OLD.last_phone OR NEW.user_id IS NOT OLD.user_id BEGIN
+		UPDATE api_keys SET revoked_at = CURRENT_TIMESTAMP WHERE device_id = OLD.device_id AND revoked_at IS NULL; END`,
+	// The link of the slot that was checked and accepted, as number:device@server.
+	// Any other link it holds has not been (AcceptLink).
+	`ALTER TABLE device_owners ADD COLUMN accepted_jid TEXT NOT NULL DEFAULT ''`,
+	// Every number a slot has held, for OthersSlots: messages stay stored under
+	// a number after its slot has moved on to another.
+	`CREATE TABLE slot_numbers (
+		device_id TEXT NOT NULL REFERENCES device_owners(device_id) ON DELETE CASCADE,
+		phone TEXT NOT NULL,
+		PRIMARY KEY (device_id, phone))`,
+	`INSERT INTO slot_numbers (device_id, phone) SELECT device_id, last_phone FROM device_owners WHERE last_phone <> ''`,
+	`CREATE TRIGGER slot_number_noted AFTER UPDATE OF last_phone ON device_owners WHEN NEW.last_phone <> '' BEGIN
+		INSERT INTO slot_numbers (device_id, phone) SELECT NEW.device_id, NEW.last_phone
+		WHERE NOT EXISTS (SELECT 1 FROM slot_numbers WHERE device_id = NEW.device_id AND phone = NEW.last_phone); END`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

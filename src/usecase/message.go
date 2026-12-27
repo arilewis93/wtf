@@ -134,6 +134,10 @@ func (service serviceMessage) MarkAsRead(ctx context.Context, request domainMess
 
 	senderJID := client.Store.ID.ToNonAD()
 	if chatJID.Server == types.GroupServer {
+		// WTF: a group receipt names the sender, which only the stored copy knows.
+		if err = refuseSendOnly(ctx); err != nil {
+			return response, err
+		}
 		if service.chatStorageRepo == nil {
 			return response, fmt.Errorf("cannot mark message %s as read without chat storage", request.MessageID)
 		}
@@ -180,6 +184,9 @@ func (service serviceMessage) MarkAsRead(ctx context.Context, request domainMess
 }
 
 func (service serviceMessage) MarkAsPlayed(ctx context.Context, request domainMessage.MarkAsPlayedRequest) (response domainMessage.GenericResponse, err error) {
+	if err = refuseSendOnly(ctx); err != nil { // WTF
+		return response, err
+	}
 	if err = validations.ValidateMarkAsRead(ctx, request); err != nil {
 		return response, err
 	}
@@ -260,41 +267,24 @@ func (service serviceMessage) ReactMessage(ctx context.Context, request domainMe
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := utils.ValidateJidWithLogin(client, request.Phone)
-	if err != nil {
-		return response, err
-	}
-
 	// Determine the sender of the original message for BuildReaction.
 	// BuildReaction uses BuildMessageKey internally, which correctly sets the
 	// Participant field for group chats — required by the WhatsApp protocol.
 	// An empty JID means "message was from me".
-	senderJID := types.EmptyJID
-	message, err := scopedMessageLookup(ctx, service.chatStorageRepo, request.MessageID)
+	senderJID, err := originalSender(ctx, client, service.chatStorageRepo, request.MessageID, request.Sender) // WTF
 	if err != nil {
-		logrus.Warnf("Failed to lookup message %s for reaction: %v, using heuristic", request.MessageID, err)
-		if len(request.MessageID) > 22 {
-			if dataWaRecipient.Server == types.GroupServer {
-				logrus.Warnf("Cannot determine original sender for group reaction to %s — reaction may not be delivered", request.MessageID)
-			}
-		}
-	} else if message != nil {
-		if !message.IsFromMe && message.Sender != "" {
-			parsed, parseErr := utils.ParseJID(message.Sender)
-			if parseErr == nil {
-				senderJID = parsed
-			} else {
-				logrus.Warnf("Failed to parse sender JID '%s' for reaction: %v", message.Sender, parseErr)
-			}
-		}
-	} else {
-		logrus.Debugf("Message %s not found in database, assuming sent by me", request.MessageID)
+		return response, err
+	}
+
+	dataWaRecipient, err := service.validateJID(client, request.Phone)
+	if err != nil {
+		return response, err
 	}
 
 	// BuildReaction correctly constructs the MessageKey with Participant field
 	// for group chats, which is required for the reaction to be delivered.
 	msg := client.BuildReaction(dataWaRecipient, senderJID, request.MessageID, request.Emoji)
-	ts, err := client.SendMessage(ctx, dataWaRecipient, msg)
+	ts, err := service.sendMessage(ctx, client, dataWaRecipient, msg)
 	if err != nil {
 		return response, err
 	}
@@ -314,27 +304,25 @@ func (service serviceMessage) RevokeMessage(ctx context.Context, request domainM
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := service.validateJID(client, request.Phone)
-	if err != nil {
-		return response, err
-	}
-
 	// Resolve the original sender so group admins can revoke other members'
 	// messages. BuildRevoke treats types.EmptyJID as "message was from me";
 	// any other JID is admin-revoke and requires the bot to be group admin.
 	// WTF: scoped to this device; a cross-device lookup leaks whether another account holds this message.
-	senderJID := types.EmptyJID
-	message, lookupErr := scopedMessageLookup(ctx, service.chatStorageRepo, request.MessageID)
-	if lookupErr != nil {
-		logrus.Warnf("Failed to lookup message %s for revoke: %v, assuming self-revoke", request.MessageID, lookupErr)
-	} else if message != nil && !message.IsFromMe && message.Sender != "" {
-		parsed, parseErr := utils.ParseJID(message.Sender)
-		if parseErr != nil {
-			logrus.Warnf("Failed to parse sender JID '%s' for revoke: %v", message.Sender, parseErr)
-		} else {
-			// Stored senders can still be @lid; whatsmeow's Revoke needs
-			// the phone-number form or it rejects the request at the wire.
-			senderJID = whatsapp.NormalizeJIDFromLID(ctx, parsed, client)
+	senderJID, err := originalSender(ctx, client, service.chatStorageRepo, request.MessageID, request.Sender)
+	if err != nil {
+		return response, err
+	}
+
+	dataWaRecipient, err := service.validateJID(client, request.Phone)
+	if err != nil {
+		return response, err
+	}
+	if !senderJID.IsEmpty() {
+		// Stored senders can still be @lid; whatsmeow's Revoke needs
+		// the phone-number form or it rejects the request at the wire.
+		senderJID = whatsapp.NormalizeJIDFromLID(ctx, senderJID, client)
+		if request.Sender != "" && dataWaRecipient.Server != types.GroupServer { // WTF
+			return response, pkgError.ValidationError("only a message this number sent can be deleted for everyone in this chat")
 		}
 	}
 
@@ -476,6 +464,12 @@ func (service serviceMessage) UpdateMessage(ctx context.Context, request domainM
 		return response, err
 	}
 
+	if whatsapp.SendOnlyFromContext(ctx) { // WTF: only its own messages can be edited, and only it knows which those are
+		if _, err = originalSender(ctx, client, service.chatStorageRepo, request.MessageID, ""); err != nil {
+			return response, pkgError.ErrSendOnlyNotOwnMessage
+		}
+	}
+
 	text := request.Message
 	msg := &waE2E.Message{Conversation: proto.String(text)}
 	if link := strings.TrimSpace(request.Link); link != "" {
@@ -598,6 +592,9 @@ func (service serviceMessage) StarMessage(ctx context.Context, request domainMes
 
 // DownloadMedia implements message.IMessageService.
 func (service serviceMessage) DownloadMedia(ctx context.Context, request domainMessage.DownloadMediaRequest) (response domainMessage.DownloadMediaResponse, err error) {
+	if err = refuseSendOnly(ctx); err != nil { // WTF
+		return response, err
+	}
 	if err = validations.ValidateDownloadMedia(ctx, request); err != nil {
 		return response, err
 	}
@@ -607,7 +604,7 @@ func (service serviceMessage) DownloadMedia(ctx context.Context, request domainM
 		return response, pkgError.ErrWaCLI
 	}
 
-	dataWaRecipient, err := utils.ValidateJidWithLogin(client, request.Phone)
+	dataWaRecipient, err := service.validateJID(client, request.Phone)
 	if err != nil {
 		return response, err
 	}
@@ -659,9 +656,12 @@ func (service serviceMessage) DownloadMedia(ctx context.Context, request domainM
 	}
 
 	// Download the media using existing utils.ExtractMedia function
-	extractedMedia, err := utils.ExtractMedia(ctx, client, dateDir, downloadableMsg)
+	extractedMedia, err := extractMedia(ctx, client, dateDir, downloadableMsg)
 	if err != nil {
 		return response, fmt.Errorf("failed to download media: %v", err)
+	}
+	if err = dropIfSendOnly(ctx, extractedMedia.MediaPath); err != nil { // WTF
+		return response, err
 	}
 
 	// Get file size

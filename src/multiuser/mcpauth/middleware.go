@@ -29,7 +29,7 @@ func Middleware(srv *oauth.Server, am *auth.Manager, st *store.Store) fiber.Hand
 		am.ForgetSession(c)
 		header := c.Get(fiber.HeaderAuthorization)
 		if raw, ok := auth.BearerAPIKey(header); ok {
-			u, keyID, scope, err := st.UserByAPIKey(c.Context(), raw)
+			u, key, err := st.UserByAPIKey(c.Context(), raw)
 			if err != nil && !errors.Is(err, store.ErrNotFound) {
 				return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 					"status": fiber.StatusInternalServerError, "code": "INTERNAL_ERROR", "message": "could not check your API key",
@@ -41,11 +41,11 @@ func Middleware(srv *oauth.Server, am *auth.Manager, st *store.Store) fiber.Hand
 			// gate chain RefuseProvisioningScope sits in, so without this
 			// check here too, that key would authenticate here as freely
 			// as an ordinary one and reach every MCP tool as its owner.
-			if err != nil || u == nil || u.Status != store.StatusActive || auth.ScopeIsRestricted(scope) {
+			if err != nil || u == nil || u.Status != store.StatusActive || auth.ScopeIsRestricted(key.Scope) {
 				return srv.Unauthorized(c, true)
 			}
 			am.UseAPIKeyUser(c, u)
-			_ = st.TouchAPIKey(c.Context(), keyID)
+			_ = st.TouchAPIKey(c.Context(), key.ID)
 			return c.Next()
 		}
 		scheme, token, _ := strings.Cut(strings.TrimSpace(header), " ")

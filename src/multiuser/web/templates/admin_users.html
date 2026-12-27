@@ -8,6 +8,7 @@
   </div>
 
   {{if .Data.Error}}<p class="form-error" role="alert">{{.Data.Error}}</p>{{end}}
+  {{if .Data.Unconfirmed}}<p class="notice notice-warn" role="status">{{icon "triangle-alert"}}<span>Unlinked here, but WhatsApp didn't confirm it. Ask them to open WhatsApp on their phone, tap Settings, then Linked devices, and log out {{.Data.LinkedAs}} if it's still there.</span></p>{{end}}
 
   <div class="list-tools">
     {{/* House rule T8: types ahead (app.js debounces, from two digits),

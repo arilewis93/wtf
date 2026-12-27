@@ -34,6 +34,10 @@ type User struct {
 	CompanyID *string
 	// CompanyAdmin is meaningful only when CompanyID != nil.
 	CompanyAdmin bool
+	// OneNumber marks a user loaded by a one-number key (ScopeNumber): the
+	// request acts for one of their numbers, never with their admin rights.
+	// It is not stored.
+	OneNumber bool
 }
 
 const userCols = `id, phone, status, max_devices, created_at, last_login_at, company_id, company_admin`

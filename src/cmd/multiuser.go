@@ -60,16 +60,16 @@ func applyOrphanAdoptionSetting() {
 	whatsapp.DisableOrphanSlotAdoption = s.Enabled
 }
 
-// setupMultiUser is called by restServer when WTF_MULTIUSER=true. It must run
+// setupMultiUser is called by buildRestApp when WTF_MULTIUSER=true. It must run
 // before any apiGroup registration so the API gate precedes upstream routes.
-func setupMultiUser(app *fiber.App, dm *whatsapp.DeviceManager, s multiuser.Settings) (*multiuser.Runtime, error) {
+func setupMultiUser(app *fiber.App, dm *whatsapp.DeviceManager, s multiuser.Settings, mcpDeps uimcp.Deps) (*multiuser.Runtime, error) {
 	// multiuser.Apply() already ran at the top of restServer.
 	rt, err := multiuser.Setup(s, dm, deviceUsecase, config.PathStorages)
 	if err != nil {
 		return nil, err
 	}
 	deviceUsecase = rt.Devices // /devices REST routes now see only the caller's devices
-	rt.Install(app, dm, mcpUsecaseDeps())
+	rt.Install(app, dm, mcpDeps)
 	// Finish any account deletion left half done, free link slots nobody
 	// scanned and, while WTF_RETENTION_HOURS is on, delete message content
 	// and media past the window.

@@ -150,10 +150,11 @@ func TestCreatingAUserWithAProvisioningKeyReturnsTheNewUserAndItsOwnKey(t *testi
 	require.NoError(t, err)
 	require.Equal(t, "+15555550123", u.Phone)
 
-	newUser, _, scope, err := e.st.UserByAPIKey(context.Background(), parsed.Results.APIKey)
+	newUser, key, err := e.st.UserByAPIKey(context.Background(), parsed.Results.APIKey)
 	require.NoError(t, err)
 	require.Equal(t, parsed.Results.UserID, newUser.ID)
-	require.Equal(t, store.ScopeFull, scope, "the new user's own key is ordinary, never scoped")
+	require.Equal(t, store.ScopeFull, key.Scope, "the new user's own key is ordinary, never scoped")
+	require.Equal(t, "chatter", key.Name, "named after the key that made it")
 }
 
 // Behaviour: a superadmin's own ordinary (full-scope) key still works here

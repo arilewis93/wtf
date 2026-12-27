@@ -27,7 +27,7 @@ func (l *lockedInner) AddDevice(ctx context.Context, id string, w *chatstorage.D
 	return l.innerStub.AddDevice(ctx, id, w)
 }
 
-func (l *lockedInner) RemoveDevice(ctx context.Context, id string) error {
+func (l *lockedInner) RemoveDevice(ctx context.Context, id string) (bool, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.innerStub.RemoveDevice(ctx, id)
@@ -94,7 +94,7 @@ func TestRemovingANumberFreesASlot(t *testing.T) {
 	ctxC := auth.WithUser(context.Background(), c)
 	_, err := svc.AddDevice(ctxC, "", nil)
 	require.ErrorIs(t, err, ErrServerFull)
-	require.NoError(t, svc.RemoveDevice(auth.WithUser(context.Background(), a), "d_a1"))
+	require.NoError(t, errOf(svc.RemoveDevice(auth.WithUser(context.Background(), a), "d_a1")))
 	_, err = svc.AddDevice(ctxC, "", nil)
 	require.NoError(t, err)
 }

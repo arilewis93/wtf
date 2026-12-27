@@ -37,6 +37,58 @@ shown once) for the REST API: `Authorization: Bearer wtfk_…`. A key acts as
 its owner on all their numbers, never opens a page, and stops working the
 moment it is revoked or its owner is disabled. Downloaded media is fetched,
 owner-checked, from `/files/<device id>/…` with the same key or session.
+`DELETE /api-keys/current` revokes the key that calls it.
+
+A key can be made for **one number** instead, to give to another app: choose the
+number under "What it can do". It can send texts, links and pictures from that
+number (`POST /send/message`, `/send/link`, `/send/image`) to a plain phone
+number, read that number's status, look up whether a number is on WhatsApp, and
+revoke itself. Everything else answers 403 `KEY_SCOPE_REFUSED`: other kinds of
+message, groups, status, channels, mentions, quoting a message and scheduling
+among them. Any other of your numbers answers 404, a body of text over 512 KB
+413 `BODY_TOO_LARGE`, and it never has its owner's admin rights. It stops working when the number is
+removed or the slot is linked to another number. A release from before these
+keys does not accept them.
+
+A key made for a new account through `/admin/api/users` is named after the key
+that asked for it.
+
+**Unlinking**: removing a number always clears it here. `whatsapp_logged_out`
+in the answer (REST and MCP) is true only when WhatsApp confirmed the logout.
+When it is false, the phone may still list this server: log it out in WhatsApp,
+under Settings, Linked devices.
+
+**Waiting for a link**: after a scan, wait until `link` on `GET /devices/:id`
+or its `/status` is `linked`. It is `checking` until the number has been
+accepted, however long that takes, and `refused` with a `link_refusal`
+(`duplicate`: the number is linked to another account) when it was not. `state`
+already says `logged_in` while a link is being checked.
+
+**While starting**: if the saved numbers could not be loaded, a call about one
+that is missing answers 503 `DEVICES_LOADING`, not 404, and `/health` answers
+503 as well. When only one saved number cannot be read, `/health` stays 200 and
+the others work. That one is listed as `disconnected`, everything else about it
+answers 503 `DEVICES_LOADING`, and the log names its id: repair its row in
+`devices` and restart.
+
+**Preview cards**: `link_preview: true` on `POST /send/message` adds a card for
+the first link in the text. The text is not changed, and the message goes out
+without a card if none can be made within 4 seconds, if the text is over 64 KB
+or the link over 2048 characters. A page's picture is left out of a card, here
+and on `/send/link`, when it is over 5 megapixels. Pictures you send are not
+held to that.
+
+**Large pictures**: a picture is measured before it is opened. One that would
+need more than 384 MB of memory is refused with 400 `VALIDATION_ERROR`; phone
+photos of 48 megapixels are fine. As a document it is still sent, without a
+thumbnail. Pictures that do not fit in that together wait for each other.
+
+**Media tools**: ffmpeg and the sticker tools open only ordinary media files
+(never a playlist), get 30 seconds to read a file and 2 minutes to convert one,
+and are stopped after that.
+
+**Lookups**: when WhatsApp does not answer whether a number uses it, the call
+answers 502 `LOOKUP_FAILED`, never "not on WhatsApp".
 
 In multi-user mode, Basic Auth (including on `/mcp`), the bundled gowa-ui dashboard, `/statics`,
 global webhooks, auto-reply and the upstream `/ws` route are all forced off —
@@ -60,6 +112,50 @@ sign-in link; someone without one joins the waitlist and is told their place.
 An admin lets people in from Admin › Waitlist, one click per person: that
 creates the account and sends the sign-in link in the chat they started. Admins
 can also add someone directly from Users › Add user.
+
+**Send only**: a number can be set to send without its messages being kept.
+Its messages in and out, reactions, edits, polls, media, chats and history are
+never stored, logged or passed on (webhook, Chatwoot, auto-reply), and anything
+that reads them is refused with 409 `SEND_ONLY`. Sending works as usual,
+scheduled sends included, except scheduled forwards, which end as failed because
+there is no message here to forward. Replies go out without the quoted message,
+and a chat's disappearing timer is not picked up by itself (pass `duration`).
+
+Set it when linking, with the Send only box beside the QR code,
+`"send_only": true` on `POST /devices`, or `wtf_link_number`; it is in force
+before the phone is linked. Change it later from the number's menu,
+`PUT /devices/:id/send-only` or `wtf_set_send_only`. Turning it on deletes what
+is stored here for that number and asks first (`confirm_delete`); scheduled
+sends still to go stay. Linking a number in a send-only slot deletes what your
+account had stored for it, without asking. Neither deletes messages stored under
+a number that another account has had too: they may be that account's, so they
+stay until retention clears them. Turning it off keeps messages from
+then on. The setting is the number's: every link you have of it shares it. The
+sign-in number cannot be send only. Without multi-user mode the setting works
+too, but media files already downloaded are in one shared folder and are not
+deleted.
+
+What a send-only number still leaves on the server:
+
+- The WhatsApp library's own store, which it needs to encrypt and to stay
+  linked: the link's keys, contacts (numbers and the names people gave them),
+  muted, pinned and archived marks per chat, and for messages that carry a
+  secret (polls and most ordinary messages) the chat, the sender, the message id
+  and that secret. Not the message text or media. Unlinking the number deletes
+  this, except the table that matches phone numbers to WhatsApp's private ids
+  and the per-contact privacy tokens.
+- The number, its WhatsApp name, your label and the activity log.
+- Scheduled sends still to go, with their text and files. Once one is sent, its
+  text and files are deleted, and who it was for and when stays until retention
+  clears it.
+- The ids of messages sent in the last three days (not who to, nor what), so
+  that the number can delete, edit or react to its own messages. For any other
+  message, deleting or reacting needs its `sender`, or answers 409 `SEND_ONLY`.
+
+**Going back to a release without send only**: that release knows nothing of
+the setting. The database still refuses to store a send-only number's messages,
+but the old program passes them to the number's webhook. Before rolling back,
+unlink every send-only number or remove its webhook.
 
 **Retention** — in multi-user mode, messages and media are deleted once they
 are older than `WTF_RETENTION_HOURS` (24 by default), for every account and

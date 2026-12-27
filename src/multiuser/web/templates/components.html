@@ -10,6 +10,9 @@
 {{define "menu_end"}}</div>
 </div>{{end}}
 
+{{/* send_only_tag marks a send-only number beside its name. */}}
+{{define "send_only_tag"}} <span class="tag">Send only</span>{{end}}
+
 {{/* number_state is the left part of a WhatsApp number's row (icon, words,
      state pill), shared by My WhatsApp and the admin's view of a user's
      numbers. .N is a numberView; .Whose is "your" or "their". */}}
@@ -17,35 +20,35 @@
   {{if eq $n.State "connected"}}
   <span class="row-icon row-icon-ok" aria-hidden="true">{{icon "smartphone"}}</span>
   <div class="row-main">
-    <p class="row-title">{{$n.Title}}</p>
+    <p class="row-title">{{$n.Title}}{{if $n.SendOnly}}{{template "send_only_tag"}}{{end}}</p>
     <p class="row-sub">{{if $n.Name}}<span class="row-sub-part">{{phone $n.Phone}}</span>{{end}}{{if not $n.Added.IsZero}}<span class="row-sub-part">Added {{since $n.Added}}</span>{{end}}</p>
   </div>
   <span class="pill pill-ok">Connected</span>
   {{else if eq $n.State "disconnected"}}
   <span class="row-icon row-icon-warn" aria-hidden="true">{{icon "smartphone"}}</span>
   <div class="row-main">
-    <p class="row-title">{{$n.Title}}</p>
+    <p class="row-title">{{$n.Title}}{{if $n.SendOnly}}{{template "send_only_tag"}}{{end}}</p>
     <p class="row-sub">{{if $n.Name}}<span class="row-sub-part">{{phone $n.Phone}}</span>{{end}}{{if not $n.Added.IsZero}}<span class="row-sub-part">Added {{since $n.Added}}</span>{{end}}</p>
   </div>
   <span class="pill pill-warn">Not connected</span>
   {{else if eq $n.State "signed_out"}}
   <span class="row-icon row-icon-muted" aria-hidden="true">{{icon "smartphone"}}</span>
   <div class="row-main">
-    <p class="row-title">{{$n.Title}}</p>
+    <p class="row-title">{{$n.Title}}{{if $n.SendOnly}}{{template "send_only_tag"}}{{end}}</p>
     <p class="row-sub row-sub-wrap">{{if $n.Name}}<span class="row-sub-part">{{phone $n.Phone}}</span>{{end}}<span class="row-sub-part">Signed out from {{.Whose}} phone.{{if eq .Whose "your"}} Link it again.{{end}}</span></p>
   </div>
   <span class="pill">Signed out</span>
   {{else if eq $n.State "refused"}}
   <span class="row-icon row-icon-muted" aria-hidden="true">{{icon "smartphone"}}</span>
   <div class="row-main">
-    <p class="row-title">Not linked</p>
+    <p class="row-title">Not linked{{if $n.SendOnly}}{{template "send_only_tag"}}{{end}}</p>
     <p class="row-sub row-sub-wrap row-sub-alert">{{$n.RefusalText}}</p>
   </div>
   <span class="pill">Not linked</span>
   {{else}}
   <span class="row-icon row-icon-muted" aria-hidden="true">{{icon "smartphone"}}</span>
   <div class="row-main">
-    <p class="row-title">Not linked yet</p>
+    <p class="row-title">Not linked yet{{if $n.SendOnly}}{{template "send_only_tag"}}{{end}}</p>
     <p class="row-sub">{{if eq .Whose "your"}}Scan the QR code to finish linking.{{else}}Waiting for them to scan the QR code.{{end}}</p>
   </div>
   <span class="pill">Not linked</span>

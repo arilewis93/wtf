@@ -3,6 +3,7 @@ package owners
 import (
 	"context"
 	"errors"
+	"slices"
 
 	domainApp "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/app"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
@@ -27,6 +28,16 @@ type ScopedDevices struct {
 	// folder when the whole account is deleted). "" skips the cleanup
 	// RemoveDevice otherwise does when a single number is unlinked.
 	MediaRoot string
+	// Setting reads a slot's send-only setting and the JID it holds now from
+	// storage (whatsapp.DeviceManager.SendOnlySetting). Nil: every slot stands
+	// alone and links are not settled.
+	Setting func(deviceID string) (on bool, jid string, err error)
+	// LinkOf is the full JID (number:device@server) slot deviceID holds now, ""
+	// when it is not linked. Nil: links are taken as accepted.
+	LinkOf func(deviceID string) string
+	// NotReady says the saved devices could not be loaded, so one that is
+	// missing is not known to be gone. Nil: they are.
+	NotReady func() bool
 	// reserve is st.ReserveOwner; tests swap it to prove the race harness.
 	reserve reserveFunc
 }
@@ -62,7 +73,7 @@ func (s *ScopedDevices) own(ctx context.Context, deviceID string) error {
 		return pkgError.ErrDeviceNotFound
 	}
 	owner, err := s.st.OwnerOf(ctx, deviceID)
-	if err != nil || owner != u.ID {
+	if err != nil || owner != u.ID || !auth.MayUseDevice(ctx, deviceID) {
 		return pkgError.ErrDeviceNotFound
 	}
 	return nil
@@ -78,15 +89,27 @@ func (s *ScopedDevices) ListDevices(ctx context.Context) ([]domainDevice.Device,
 	if err != nil {
 		return nil, err
 	}
+	slots, err := s.st.SlotsOf(ctx, u.ID)
+	if err != nil {
+		return nil, err
+	}
 	all, err := s.inner.ListDevices(ctx)
 	if err != nil {
 		return nil, err
 	}
 	out := []domainDevice.Device{}
 	for _, d := range all {
-		if label, ok := mine[d.ID]; ok {
+		if label, ok := mine[d.ID]; ok && auth.MayUseDevice(ctx, d.ID) {
 			d.Label = label
+			s.setLink(&d, slots[d.ID])
 			out = append(out, d)
+		}
+	}
+	if s.NotReady != nil && s.NotReady() {
+		for id := range mine { // a shorter list would say the rest are gone
+			if auth.MayUseDevice(ctx, id) && !slices.ContainsFunc(out, func(d domainDevice.Device) bool { return d.ID == id }) {
+				return nil, pkgError.ErrDevicesLoading
+			}
 		}
 	}
 	return out, nil
@@ -112,7 +135,7 @@ func FilterOwnDevices(ctx context.Context, st *store.Store, all []domainApp.Devi
 	}
 	out := []domainApp.DevicesResponse{}
 	for _, d := range all {
-		if _, ok := mine[d.Device]; ok {
+		if _, ok := mine[d.Device]; ok && auth.MayUseDevice(ctx, d.Device) {
 			out = append(out, d)
 		}
 	}
@@ -163,7 +186,7 @@ func (s *ScopedDevices) AddDevice(ctx context.Context, _ string, webhook *chatst
 // cancelled. Failures are logged by device id only.
 func (s *ScopedDevices) rollbackAdd(ctx context.Context, id string) {
 	ctx = context.WithoutCancel(ctx)
-	if err := s.inner.RemoveDevice(ctx, id); err != nil && !errors.Is(err, pkgError.ErrDeviceNotFound) {
+	if _, err := s.inner.RemoveDevice(ctx, id); err != nil && !errors.Is(err, pkgError.ErrDeviceNotFound) {
 		logrus.WithError(err).Warnf("[WTF] rollback: could not remove half-created device %s", id)
 	}
 	if err := s.st.RemoveOwner(ctx, id); err != nil {
@@ -179,13 +202,15 @@ func (s *ScopedDevices) rollbackAdd(ctx context.Context, id string) {
 // without bound. That cleanup is best-effort and never blocks the unlink
 // itself (the person already lost the number; a disk problem must not trap
 // them with it still attached), but a failure is logged rather than silent.
-func (s *ScopedDevices) RemoveDevice(ctx context.Context, deviceID string) error {
+func (s *ScopedDevices) RemoveDevice(ctx context.Context, deviceID string) (bool, error) {
 	if err := s.own(ctx, deviceID); err != nil {
-		return err
+		return false, err
 	}
-	if err := s.inner.RemoveDevice(ctx, deviceID); err != nil && !errors.Is(err, pkgError.ErrDeviceNotFound) {
-		return err
+	loggedOut, err := s.inner.RemoveDevice(ctx, deviceID)
+	if err != nil && !errors.Is(err, pkgError.ErrDeviceNotFound) {
+		return false, err
 	}
+	ctx = context.WithoutCancel(ctx) // the number is gone; the rest of it goes too, however long that took
 	u, _ := auth.UserFrom(ctx)
 	number := "" // kept in the audit line: the slot row that holds it is about to go
 	if sl, err := s.st.SlotOf(ctx, deviceID); err == nil {
@@ -193,12 +218,12 @@ func (s *ScopedDevices) RemoveDevice(ctx context.Context, deviceID string) error
 	}
 	_ = s.st.Audit(ctx, store.AuditEvent{UserID: u.ID, ActorID: actorID(ctx), Action: "device_remove", DeviceID: deviceID, Detail: number})
 	if err := s.st.RemoveOwner(ctx, deviceID); err != nil {
-		return err
+		return loggedOut, err
 	}
 	if err := media.RemoveDevice(s.MediaRoot, deviceID); err != nil {
 		logrus.WithError(err).Warnf("[WTF] unlink: could not remove media for device %s", deviceID)
 	}
-	return nil
+	return loggedOut, nil
 }
 
 func actorID(ctx context.Context) string {
@@ -213,7 +238,7 @@ func actorID(ctx context.Context) string {
 // uses, with target as the acting user, so a device that is not target's is
 // ErrDeviceNotFound. The audit line names admin as the actor. The caller must
 // already have checked that admin is a superadmin.
-func RemoveDeviceAsAdmin(ctx context.Context, devices domainDevice.IDeviceUsecase, admin, target *store.User, deviceID string) error {
+func RemoveDeviceAsAdmin(ctx context.Context, devices domainDevice.IDeviceUsecase, admin, target *store.User, deviceID string) (bool, error) {
 	return devices.RemoveDevice(asAdmin(ctx, admin, target), deviceID)
 }
 
@@ -226,7 +251,7 @@ func RemoveAllDevicesAsAdmin(ctx context.Context, devices domainDevice.IDeviceUs
 	}
 	n := 0
 	for _, id := range ids {
-		if err := RemoveDeviceAsAdmin(ctx, devices, admin, target, id); err != nil {
+		if _, err := RemoveDeviceAsAdmin(ctx, devices, admin, target, id); err != nil {
 			return n, err
 		}
 		n++
@@ -252,6 +277,11 @@ func (s *ScopedDevices) GetDevice(ctx context.Context, id string) (*domainDevice
 		return nil, err
 	}
 	dev.Label = labels[id]
+	sl, err := s.st.SlotOf(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	s.setLink(dev, sl)
 	return dev, nil
 }
 
@@ -292,9 +322,9 @@ func (s *ScopedDevices) touchLinkAttempt(ctx context.Context, id string) {
 	}
 }
 
-func (s *ScopedDevices) LogoutDevice(ctx context.Context, id string) error {
+func (s *ScopedDevices) LogoutDevice(ctx context.Context, id string) (bool, error) {
 	if err := s.own(ctx, id); err != nil {
-		return err
+		return false, err
 	}
 	return s.inner.LogoutDevice(ctx, id)
 }

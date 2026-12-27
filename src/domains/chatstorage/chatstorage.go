@@ -1,6 +1,9 @@
 package chatstorage
 
-import "time"
+import (
+	"errors"
+	"time"
+)
 
 // Chat represents a WhatsApp chat/conversation
 type Chat struct {
@@ -150,17 +153,45 @@ type MediaInfo struct {
 // one specific whatsmeow session. ADJID is empty until the first connect after
 // pairing (the :NN suffix is only known once the socket authenticates).
 type DeviceRecord struct {
-	DeviceID                  string    `db:"device_id"`
-	DisplayName               string    `db:"display_name"`
-	JID                       string    `db:"jid"`
-	ADJID                     string    `db:"ad_jid"`
-	WebhookURL                *string   `db:"webhook_url"`
-	WebhookSecret             string    `db:"webhook_secret"`
-	WebhookEvents             string    `db:"webhook_events"`
-	WebhookInsecureSkipVerify bool      `db:"webhook_insecure_skip_verify"`
-	CreatedAt                 time.Time `db:"created_at"`
-	UpdatedAt                 time.Time `db:"updated_at"`
+	DeviceID                  string  `db:"device_id"`
+	DisplayName               string  `db:"display_name"`
+	JID                       string  `db:"jid"`
+	ADJID                     string  `db:"ad_jid"`
+	WebhookURL                *string `db:"webhook_url"`
+	WebhookSecret             string  `db:"webhook_secret"`
+	WebhookEvents             string  `db:"webhook_events"`
+	WebhookInsecureSkipVerify bool    `db:"webhook_insecure_skip_verify"`
+	// WTF: SendOnly numbers send but keep nothing. Read only here: SaveDeviceRecord
+	// never writes it, only SetDeviceSendOnly does.
+	SendOnly bool `db:"send_only"`
+	// WTF: Unreadable marks a row that exists but could not be read. It holds only
+	// what could be: whose slot it is. Never treat such a slot as gone or free.
+	Unreadable bool      `db:"-"`
+	CreatedAt  time.Time `db:"created_at"`
+	UpdatedAt  time.Time `db:"updated_at"`
 }
+
+// SendOnlyScope says what else, besides the slot itself, a send-only change may
+// touch (WTF).
+type SendOnlyScope struct {
+	// FormerKeys are storage keys the slot used before: a number that has since
+	// signed out. One that now belongs to another slot is left alone.
+	FormerKeys []string
+	// OthersSlots are the slots of every other account. A number that is linked
+	// to one of them as well is refused with ErrNumberInUse. Empty without
+	// accounts.
+	OthersSlots []string
+	// SignedOutSlots are the same account's other slots that last held this
+	// number and hold none now: the setting is the number's, so it is theirs too.
+	SignedOutSlots []string
+	// NumberShared says another account has had this number, so what is stored
+	// under the number itself may be theirs and is left alone. What is stored
+	// under the account's own slots goes all the same.
+	NumberShared bool
+}
+
+// ErrNumberInUse refuses a send-only change to a number another account holds.
+var ErrNumberInUse = errors.New("the number is linked to another account")
 
 // DeviceWebhookConfig holds the complete webhook configuration for a device.
 type DeviceWebhookConfig struct {

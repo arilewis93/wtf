@@ -1,12 +1,14 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/store"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
@@ -42,7 +44,7 @@ func mountDevices(app *fiber.App, d Deps) {
 		return renderRow(c, d, c.Params("id"), n)
 	})
 	app.Post("/ui/devices", page, csrf, func(c fiber.Ctx) error {
-		id, err := d.StartLinking(c.Context())
+		id, err := d.StartLinking(c.Context(), false)
 		var r *Refusal
 		if errors.As(err, &r) {
 			return d.render(c, fiber.StatusOK, "link_modal.html", "", map[string]any{"Error": r.Msg})
@@ -50,7 +52,7 @@ func mountDevices(app *fiber.App, d Deps) {
 		if err != nil {
 			return err
 		}
-		return d.render(c, fiber.StatusOK, "link_modal.html", "", map[string]any{"ID": id})
+		return renderLink(c, d, id, nil)
 	})
 
 	// Re-opens the shared link dialog's content for a device that was already
@@ -59,16 +61,11 @@ func mountDevices(app *fiber.App, d Deps) {
 	// check as every other route here, so this can't be used to probe
 	// another user's device ids.
 	app.Get("/ui/devices/:id/link", page, func(c fiber.Ctx) error {
-		if _, err := d.Devices.GetDevice(c.Context(), c.Params("id")); errors.Is(err, pkgError.ErrDeviceNotFound) {
-			return fiber.ErrNotFound
-		} else if err != nil {
-			return err
-		}
 		mode := c.Query("mode") // "qr" or "pair" pins the link dialog's view
 		if mode != "qr" && mode != "pair" {
 			mode = ""
 		}
-		return d.render(c, fiber.StatusOK, "link_modal.html", "", map[string]any{"ID": c.Params("id"), "Mode": mode})
+		return renderLink(c, d, c.Params("id"), map[string]any{"Mode": mode})
 	})
 
 	app.Get("/ui/devices/:id/qr.png", page, func(c fiber.Ctx) error {
@@ -123,7 +120,7 @@ func mountDevices(app *fiber.App, d Deps) {
 				"ID": c.Params("id"), "Error": "We couldn't get a code for that number. Check it and try again.",
 			})
 		}
-		return d.render(c, fiber.StatusOK, "link_modal.html", "", map[string]any{"ID": c.Params("id"), "PairCode": code})
+		return renderLink(c, d, c.Params("id"), map[string]any{"PairCode": code})
 	})
 
 	app.Get("/ui/devices/:id/status", page, func(c fiber.Ctx) error {
@@ -160,15 +157,90 @@ func mountDevices(app *fiber.App, d Deps) {
 		return renderRow(c, d, id, 1)
 	})
 
+	// Send only. The link dialog's checkbox posts here with htmx and gets the
+	// choice back as it now stands (or the question to answer first); the row
+	// menu's confirm dialog posts a plain form and goes home.
+	app.Post("/ui/devices/:id/send-only", page, csrf, func(c fiber.Ctx) error {
+		id, on := c.Params("id"), c.FormValue("send_only") == "1"
+		err := d.SetNumberSendOnly(c.Context(), id, on, c.FormValue("confirm_delete") == "1")
+		if errors.Is(err, pkgError.ErrDeviceNotFound) {
+			return fiber.ErrNotFound
+		}
+		ask := errors.Is(err, pkgError.ErrSendOnlyConfirmDelete)
+		var r *Refusal
+		if err != nil && !ask && !errors.As(err, &r) {
+			return err
+		}
+		if c.Get("HX-Request") != "true" {
+			if err != nil {
+				return c.Status(fiber.StatusConflict).SendString(err.Error())
+			}
+			return c.Redirect().Status(fiber.StatusSeeOther).To("/")
+		}
+		dev, gerr := d.Devices.GetDevice(c.Context(), id)
+		if gerr != nil {
+			return gerr
+		}
+		data := map[string]any{"ID": id, "On": dev.SendOnly, "Ask": ask}
+		if r != nil {
+			data["Error"] = r.Msg
+		}
+		if c.FormValue("row") == "1" && dev.PhoneNumber == "" {
+			row, err := deviceRowData(c, d, id, 0)
+			if err != nil {
+				return err
+			}
+			delete(row, "Checking") // unlinked, not reconnecting: nothing to poll for
+			data["Row"] = row
+		}
+		return d.render(c, fiber.StatusOK, "send_only_choice.html", "", data)
+	})
+
 	app.Post("/ui/devices/:id/unlink", page, csrf, func(c fiber.Ctx) error {
-		if err := d.Devices.RemoveDevice(c.Context(), c.Params("id")); err != nil {
+		linked := wasLinked(c.Context(), d, c.Params("id"))
+		loggedOut, err := d.Devices.RemoveDevice(c.Context(), c.Params("id"))
+		if err != nil {
 			if errors.Is(err, pkgError.ErrDeviceNotFound) {
 				return fiber.ErrNotFound
 			}
 			return err
 		}
+		if linked && !loggedOut {
+			return c.Redirect().Status(fiber.StatusSeeOther).To("/?unlink=" + unlinkUnconfirmed)
+		}
 		return c.Redirect().Status(fiber.StatusSeeOther).To("/")
 	})
+}
+
+// unlinkUnconfirmed marks the page shown after an unlink WhatsApp did not
+// confirm: everything here is gone, but the phone may still list this server.
+const unlinkUnconfirmed = "unconfirmed"
+
+// wasLinked says whether slot id holds a number the phone has not signed out,
+// so that there is something for the phone to still list. Unknown counts as yes.
+func wasLinked(ctx context.Context, d Deps, id string) bool {
+	sl, err := d.Store.SlotOf(ctx, id)
+	return err != nil || (sl.LastPhone != "" && sl.SignedOutAt == nil)
+}
+
+// renderLink draws the link dialog's body for one of the caller's numbers.
+func renderLink(c fiber.Ctx, d Deps, id string, extra map[string]any) error {
+	dev, err := d.Devices.GetDevice(c.Context(), id)
+	if errors.Is(err, pkgError.ErrDeviceNotFound) {
+		return fiber.ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	signin, _, err := d.Store.Setting(c.Context(), store.SettingServiceDeviceID)
+	if err != nil {
+		return err
+	}
+	data := map[string]any{"ID": id, "SendOnly": dev.SendOnly, "SigninNumber": signin == id}
+	for k, v := range extra {
+		data[k] = v
+	}
+	return d.render(c, fiber.StatusOK, "link_modal.html", "", data)
 }
 
 // reconnectChecks is how many times (3 seconds apart) a reconnecting row
@@ -194,7 +266,7 @@ func homeData(c fiber.Ctx, d Deps) (map[string]any, error) {
 	atLimit := u != nil && u.MaxDevices > 0 && len(list) >= u.MaxDevices
 	data := map[string]any{
 		"Devices": list, "Connected": connected, "AtLimit": atLimit, "LimitMessage": deviceLimitMessage, "ServiceID": "",
-		"Retention": retentionNote(d.RetentionHours),
+		"Retention": retentionNote(d.RetentionHours), "Unconfirmed": c.Query("unlink") == unlinkUnconfirmed, "LinkedAs": config.AppOs,
 	}
 	if u != nil {
 		// What each slot remembers (signed out from the phone, refused link).

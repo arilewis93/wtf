@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,9 +36,9 @@ func TestLinkPreviewNeverFetchesAPrivateAddress(t *testing.T) {
 }
 
 func TestLinkPreviewAsksOnceAndStopsWhenTold(t *testing.T) {
-	hits := 0
+	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits++
+		hits.Add(1)
 		switch r.URL.Path {
 		case "/busy":
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -54,7 +55,7 @@ func TestLinkPreviewAsksOnceAndStopsWhenTold(t *testing.T) {
 	start := time.Now()
 	_, err := fetchMetadata(context.Background(), srv.Client(), srv.URL+"/busy", 1)
 	require.Error(t, err)
-	require.Equal(t, 1, hits, "no second try: a message is waiting")
+	require.EqualValues(t, 1, hits.Load(), "no second try: a message is waiting")
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	_, err = fetchMetadata(ctx, srv.Client(), srv.URL+"/slow", 1)

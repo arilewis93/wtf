@@ -24,6 +24,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/signin"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/store"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/web"
+	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	uimcp "github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp/oauth"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/rest"
@@ -113,6 +114,11 @@ func (r *Runtime) Start(chats ChatData) {
 	if chats != nil {
 		r.Deleter.Chats = chats
 	}
+	if scoped, ok := r.Devices.(*owners.ScopedDevices); ok {
+		if err := scoped.SettleLinks(ctx); err != nil {
+			logrus.WithError(err).Error("[WTF] send only: some numbers could not be settled at startup")
+		}
+	}
 	go func() {
 		defer func() {
 			if p := recover(); p != nil {
@@ -181,6 +187,18 @@ func runGuardDuplicatePhone(ctx context.Context, src owners.PairSource, st owner
 		return guardDuplicatePhoneForTest(ctx, src, st, deviceID)
 	}
 	return owners.GuardDuplicatePhone(ctx, src, st, deviceID)
+}
+
+// settleLink is SettleLink, tried again for a moment when storage is busy.
+func settleLink(ctx context.Context, scoped *owners.ScopedDevices, id string) error {
+	for try := 1; ; try++ {
+		err := scoped.SettleLink(ctx, id, false)
+		var refusal pkgError.SendOnlyError
+		if err == nil || errors.As(err, &refusal) || try == 3 {
+			return err
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 }
 
 // pairSettleCeiling is the most the post-pair goroutine will ever wait for
@@ -320,6 +338,8 @@ func Setup(s Settings, dm *whatsapp.DeviceManager, inner domainDevice.IDeviceUse
 	// The server-wide cap is read on every add, in the same statement that
 	// reserves the slot (store.ReserveOwner).
 	devices := owners.NewScopedDevicesCapped(inner, st, func() int { return s.MaxPhones }, config.PathMedia)
+	scoped := devices.(*owners.ScopedDevices)
+	scoped.Setting = dm.SendOnlySetting
 
 	// A read failure here (a transient SQLite error, a saturated connection
 	// pool) used to come back as "", which the sign-in handler cannot tell
@@ -400,8 +420,20 @@ func Setup(s Settings, dm *whatsapp.DeviceManager, inner domainDevice.IDeviceUse
 				} else if err != nil {
 					logrus.WithError(err).Warn("[WTF] duplicate guard failed")
 				} else {
-					// Accepted: forget any earlier refusal and remember who this is.
 					bg := context.Background()
+					if err := settleLink(bg, scoped, id); err != nil {
+						logrus.WithError(err).Warnf("[WTF] refused link on %s: its send only setting could not be settled", id)
+						reason := store.RefusalUnreadable
+						if errors.Is(err, pkgError.ErrSendOnlyServiceNumber) {
+							reason = store.RefusalSendOnly
+						}
+						_ = st.RecordRefusal(bg, id, reason)
+						if err := pairs.Logout(bg, id); err != nil {
+							logrus.WithError(err).Errorf("[WTF] could not log out the refused link on %s", id)
+						}
+						return
+					}
+					// Accepted: forget any earlier refusal and remember who this is.
 					_ = st.ClearRefusal(bg, id)
 					phone, name := slotIdentity(inst)
 					_ = st.RecordIdentity(bg, id, phone, name)
@@ -470,14 +502,7 @@ func Setup(s Settings, dm *whatsapp.DeviceManager, inner domainDevice.IDeviceUse
 
 	// Downloads land under <media root>/<device id>/ and are fetched, owner
 	// checked, from /files/<device id>/...
-	mediaRoot := files.MediaRoot(rt.MediaRoot, s.PublicURL)
-	usecase.MediaRootHook = mediaRoot
-	// Files saved as they arrive go to the same place, so retention, unlinking
-	// and turning on send only all clear them.
-	whatsapp.MediaDirHook = func(ctx context.Context) (string, bool) {
-		dir, _, ok := mediaRoot(ctx)
-		return dir, ok
-	}
+	usecase.MediaRootHook = files.MediaRoot(rt.MediaRoot, s.PublicURL)
 	return rt, nil
 }
 
@@ -573,7 +598,6 @@ func (r *Runtime) Close() error {
 	whatsapp.EventHook = nil
 	whatsapp.HistoryCutoffHook = nil
 	usecase.MediaRootHook = nil
-	whatsapp.MediaDirHook = nil
 	if r.OAuth != nil {
 		_ = r.OAuth.Close()
 	}

@@ -1629,6 +1629,10 @@ func (r *SQLiteRepository) DeleteDeviceData(deviceID string) error {
 		return fmt.Errorf("failed to delete device scheduled sends: %w", err)
 	}
 
+	if _, err := tx.Exec(`DELETE FROM send_only_sent_ids WHERE device_id = ?`, deviceID); err != nil { // WTF
+		return fmt.Errorf("failed to delete device sent ids: %w", err)
+	}
+
 	// Delete messages after dependent rows via direct device_id filter.
 	if _, err := tx.Exec(`DELETE FROM messages WHERE device_id = ?`, deviceID); err != nil {
 		return fmt.Errorf("failed to delete device messages: %w", err)
@@ -3168,5 +3172,5 @@ func (r *SQLiteRepository) getMigrations() []string {
 
 		// Migration 49: Persist reply context for live, sent, and history messages.
 		`ALTER TABLE messages ADD COLUMN context_metadata TEXT DEFAULT ''`,
-	}, sendOnlyMigrations()...) // WTF: migrations 50 to 58
+	}, sendOnlyMigrations()...) // WTF: migrations 50 to 59
 }

@@ -39,7 +39,7 @@ type DeviceInstance struct {
 	loginAttempt       *domainApp.LoginResponse
 	loginAttemptExpiry time.Time
 
-	sendOnly atomic.Bool // WTF: the last answer SendOnly read; see send_only.go
+	sendOnly atomic.Pointer[sendOnlyAnswer] // WTF: the last answer read; see send_only.go
 }
 
 func NewDeviceInstance(deviceID string, client *whatsmeow.Client, chatStorageRepo domainChatStorage.IChatStorageRepository) *DeviceInstance {

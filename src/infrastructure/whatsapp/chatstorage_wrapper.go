@@ -466,3 +466,11 @@ func (r *deviceChatStorage) DeviceSendOnly(keys ...string) (on, found bool, err 
 func (r *deviceChatStorage) CountDeviceContent(deviceID string, scope domainChatStorage.SendOnlyScope) (int64, error) {
 	return r.base.CountDeviceContent(deviceID, scope)
 }
+
+func (r *deviceChatStorage) RecordSentID(deviceID, messageID string) error {
+	return r.base.RecordSentID(deviceID, messageID)
+}
+
+func (r *deviceChatStorage) MessageWasSent(messageID string, keys ...string) (bool, error) {
+	return r.base.MessageWasSent(messageID, keys...)
+}

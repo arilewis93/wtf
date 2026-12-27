@@ -36,15 +36,61 @@ func sendOnlyMigrations() []string {
 			BEGIN SELECT RAISE(IGNORE); END`)
 	}
 	// A scheduled send needs its text until it has run; after that it is history.
-	return append(out, `CREATE TRIGGER IF NOT EXISTS send_only_scheduled_sends AFTER UPDATE OF status ON scheduled_sends
+	out = append(out, `CREATE TRIGGER IF NOT EXISTS send_only_scheduled_sends AFTER UPDATE OF status ON scheduled_sends
 		WHEN NEW.status IN `+finishedScheduleStatuses+`
 			AND EXISTS (SELECT 1 FROM devices d WHERE d.send_only = 1 AND NEW.device_id IN (d.device_id, d.jid, d.ad_jid))
 		BEGIN UPDATE scheduled_sends SET payload_json = '{}', summary = '' WHERE id = NEW.id; END`)
+	return append(out, `CREATE TABLE IF NOT EXISTS send_only_sent_ids (
+		device_id TEXT NOT NULL, message_id TEXT NOT NULL, sent_at INTEGER NOT NULL,
+		PRIMARY KEY (device_id, message_id))`)
+}
+
+// sentIDsKept is how long a sent message's id is remembered: a little longer
+// than WhatsApp lets anybody delete a message for everyone.
+const sentIDsKept = 72 * time.Hour
+
+func (r *SQLiteRepository) RecordSentID(deviceID, messageID string) error {
+	if deviceID == "" || messageID == "" {
+		return fmt.Errorf("device id and message id are required")
+	}
+	if _, err := r.db.Exec(`INSERT OR REPLACE INTO send_only_sent_ids (device_id, message_id, sent_at) VALUES (?, ?, ?)`,
+		deviceID, messageID, time.Now().Unix()); err != nil {
+		return err
+	}
+	return r.purgeSentIDs()
+}
+
+func (r *SQLiteRepository) purgeSentIDs() error {
+	_, err := r.db.Exec(`DELETE FROM send_only_sent_ids WHERE sent_at < ?`, time.Now().Add(-sentIDsKept).Unix())
+	return err
+}
+
+func (r *SQLiteRepository) MessageWasSent(messageID string, keys ...string) (bool, error) {
+	marks, args := inKeys(keys)
+	if len(args) == 0 || messageID == "" {
+		return false, nil
+	}
+	var n int
+	err := r.db.QueryRow(`SELECT COUNT(*) FROM send_only_sent_ids WHERE message_id = ? AND device_id IN `+marks,
+		append([]any{messageID}, args...)...).Scan(&n)
+	return n > 0, err
+}
+
+// inKeys is the "(?,?)" and its values for the keys that are not empty.
+func inKeys(keys []string) (marks string, args []any) {
+	var m []string
+	for _, k := range keys {
+		if k != "" {
+			m, args = append(m, "?"), append(args, k)
+		}
+	}
+	return "(" + strings.Join(m, ",") + ")", args
 }
 
 // sendOnlyKeys is every device_id value the slot's rows can be stored under:
-// its id, its number now, and the former ones no other slot holds. A number
-// that another account's slot holds too is ErrNumberInUse.
+// its id and those of the account's other slots for the number, the number, and
+// the former ones no other slot holds. A number that another account's slot
+// holds too is ErrNumberInUse.
 func sendOnlyKeys(tx *sql.Tx, deviceID string, scope domainChatStorage.SendOnlyScope) (keys []string, jid string, err error) {
 	if strings.TrimSpace(deviceID) == "" {
 		return nil, "", fmt.Errorf("device id is required")
@@ -53,31 +99,41 @@ func sendOnlyKeys(tx *sql.Tx, deviceID string, scope domainChatStorage.SendOnlyS
 	if err := tx.QueryRow(`SELECT COALESCE(jid, ''), COALESCE(ad_jid, '') FROM devices WHERE device_id = ?`, deviceID).Scan(&jid, &adJID); err != nil {
 		return nil, "", err
 	}
-	if jid != "" && len(scope.OthersSlots) > 0 {
-		rows, err := tx.Query(`SELECT device_id FROM devices WHERE jid = ?`, jid)
+	add := func(k string) {
+		if k != "" && !slices.Contains(keys, k) {
+			keys = append(keys, k)
+		}
+	}
+	add(deviceID)
+	for _, id := range scope.SignedOutSlots {
+		add(id)
+	}
+	if jid != "" {
+		rows, err := tx.Query(`SELECT device_id, COALESCE(ad_jid, '') FROM devices WHERE jid = ?`, jid)
 		if err != nil {
 			return nil, "", err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var id string
-			if err := rows.Scan(&id); err != nil {
+			var id, ad string
+			if err := rows.Scan(&id, &ad); err != nil {
 				return nil, "", err
 			}
 			if slices.Contains(scope.OthersSlots, id) {
 				return nil, "", domainChatStorage.ErrNumberInUse
 			}
+			add(id)
+			add(ad)
 		}
 		if err := rows.Err(); err != nil {
 			return nil, "", err
 		}
 	}
-	keys = []string{deviceID}
-	for _, k := range []string{jid, adJID} {
-		if k != "" && !slices.Contains(keys, k) {
-			keys = append(keys, k)
-		}
+	if scope.NumberShared {
+		return keys, jid, nil
 	}
+	add(jid)
+	add(adJID)
 	for _, k := range scope.FormerKeys {
 		if k == "" || k == jid || k == adJID {
 			continue
@@ -87,7 +143,7 @@ func sendOnlyKeys(tx *sql.Tx, deviceID string, scope domainChatStorage.SendOnlyS
 			return nil, "", err
 		}
 		if taken == 0 {
-			keys = append(keys, k)
+			add(k)
 		}
 	}
 	return keys, jid, nil
@@ -121,8 +177,20 @@ func (r *SQLiteRepository) SetDeviceSendOnly(deviceID string, on bool, scope dom
 			return fmt.Errorf("failed to save send only: %w", err)
 		}
 	}
+	for _, id := range scope.SignedOutSlots {
+		if _, err := tx.Exec(`UPDATE devices SET send_only = ? WHERE device_id = ? AND COALESCE(jid, '') = ''`, on, id); err != nil {
+			return fmt.Errorf("failed to save send only: %w", err)
+		}
+	}
 	if on {
+		now := time.Now()
 		for _, key := range keys {
+			// What the number sent these last days it can still delete.
+			if _, err := tx.Exec(`INSERT OR IGNORE INTO send_only_sent_ids (device_id, message_id, sent_at)
+				SELECT device_id, id, ? FROM messages WHERE device_id = ? AND is_from_me = 1 AND timestamp > ?`,
+				now.Unix(), key, now.Add(-sentIDsKept).UTC()); err != nil {
+				return fmt.Errorf("failed to keep sent ids: %w", err)
+			}
 			for _, table := range sendOnlyTables {
 				if _, err := tx.Exec(`DELETE FROM `+table+` WHERE device_id = ?`, key); err != nil {
 					return fmt.Errorf("failed to clear %s: %w", table, err)
@@ -138,17 +206,10 @@ func (r *SQLiteRepository) SetDeviceSendOnly(deviceID string, on bool, scope dom
 }
 
 func (r *SQLiteRepository) DeviceSendOnly(keys ...string) (on, found bool, err error) {
-	var marks []string
-	var args []any
-	for _, k := range keys {
-		if k != "" {
-			marks, args = append(marks, "?"), append(args, k)
-		}
-	}
+	in, args := inKeys(keys)
 	if len(args) == 0 {
 		return false, false, nil
 	}
-	in := "(" + strings.Join(marks, ",") + ")"
 	args = append(append(append([]any{}, args...), args...), args...)
 	var total, sendOnly int
 	err = r.db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN send_only = 1 THEN 1 ELSE 0 END), 0) FROM devices

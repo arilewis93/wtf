@@ -11,7 +11,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -386,6 +385,7 @@ func TestEveryDeviceTableHasTheSendOnlyGuardOrAReason(t *testing.T) {
 	exempt := map[string]string{
 		"devices":                 "the setting itself",
 		"chatwoot_device_configs": "configuration, no messages",
+		"send_only_sent_ids":      "ids only, so a send-only number can delete its own message",
 		"scheduled_sends":         "pending sends must run; their text is cleared once they finish",
 	}
 	rows, err := b.db.Query(`SELECT m.name FROM sqlite_master m WHERE m.type = 'table'
@@ -561,44 +561,6 @@ func TestMediaLandingAfterTheSwitchIsRemoved(t *testing.T) {
 	}
 }
 
-// With accounts, a file that is saved as it arrives goes in its number's own
-// folder, which is what turning send only on (and unlinking) clears. Without
-// them nothing moves.
-func TestArrivingMediaIsKeptInItsNumbersFolder(t *testing.T) {
-	b := newBench(t)
-	inst := b.device(t, "d_1", "27820000001")
-	oldMedia := config.PathMedia
-	config.PathMedia = filepath.Join(b.storage, "media")
-	t.Cleanup(func() { config.PathMedia, whatsapp.MediaDirHook = oldMedia, nil })
-	var mu sync.Mutex
-	var dirs []string
-	whatsapp.SwapMediaDownload(t, func(dir string) (string, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		dirs = append(dirs, dir)
-		return filepath.Join(dir, "f"), nil
-	})
-	arrive := func() []string {
-		mu.Lock()
-		dirs = nil
-		mu.Unlock()
-		calls := b.hookCalls(inst.JID())
-		whatsapp.HandleEvent(context.Background(), inst, incoming("m1", everyMedia()["image"]))
-		require.Eventually(t, func() bool { return b.hookCalls(inst.JID()) > calls }, 10*time.Second, 10*time.Millisecond)
-		mu.Lock()
-		defer mu.Unlock()
-		return slices.Clone(dirs)
-	}
-	require.ElementsMatch(t, []string{config.PathStorages, config.PathMedia}, arrive())
-	own := filepath.Join(config.PathMedia, "d_1")
-	whatsapp.MediaDirHook = func(ctx context.Context) (string, bool) {
-		in, ok := whatsapp.DeviceFromContext(ctx)
-		return filepath.Join(config.PathMedia, in.ID()), ok
-	}
-	require.Equal(t, []string{own, own}, arrive())
-	require.DirExists(t, own)
-}
-
 // The live database is at migration 49, with numbers and messages in it.
 func TestAFilledDatabaseFromBeforeSendOnlyUpgradesIntact(t *testing.T) {
 	db, err := sql.Open(sqlite.DriverName, sqlite.FormatChatStorageURI("file:"+filepath.Join(t.TempDir(), "chat.db"), true, true))
@@ -696,4 +658,118 @@ func TestAHistoryFileWrittenAfterTheSwitchIsRemoved(t *testing.T) {
 	require.True(t, flipped)
 	require.Empty(t, b.files(t))
 	require.Empty(t, b.contentRows(t, inst))
+}
+
+// One number, one setting: changing it in one slot changes every slot linked
+// to that number, and it stays when the slot it was changed in goes.
+func TestTheSettingReachesEverySlotOfTheNumber(t *testing.T) {
+	b := newBench(t)
+	b.device(t, "d_1", "27820000001")
+	second := b.device(t, "d_2", "27820000001")
+	b.device(t, "d_3", "27820000002")
+	flags := func() (out [3]bool) {
+		for i, id := range []string{"d_1", "d_2", "d_3"} {
+			rec, err := b.repo.GetDeviceRecord(id)
+			require.NoError(t, err)
+			out[i] = rec.SendOnly
+		}
+		return out
+	}
+	require.NoError(t, b.repo.SetDeviceSendOnly("d_1", true, domainChatStorage.SendOnlyScope{}))
+	require.Equal(t, [3]bool{true, true, false}, flags())
+	require.NoError(t, b.repo.DeleteDeviceRecord("d_1"))
+	require.True(t, whatsapp.SendOnly(second))
+	b.device(t, "d_1", "27820000001")
+	require.NoError(t, b.repo.SetDeviceSendOnly("d_1", false, domainChatStorage.SendOnlyScope{}))
+	require.Equal(t, [3]bool{false, false, false}, flags())
+}
+
+// While the setting cannot be read, a number goes on as it last was. That
+// answer is that number's: a slot linked to another one since starts closed.
+func TestAnUnreadableSettingKeepsTheLastAnswer(t *testing.T) {
+	b := newBench(t)
+	m := whatsapp.NewDeviceManager(nil, nil, b.repo)
+	plain, private := b.device(t, "d_1", "27820000001"), b.device(t, "d_2", "27820000002")
+	twin, never := b.device(t, "d_3", "27820000002"), b.device(t, "d_4", "27820000004")
+	for _, inst := range []*whatsapp.DeviceInstance{plain, private, twin, never} {
+		m.AddDevice(inst)
+	}
+	require.False(t, whatsapp.SendOnly(plain))
+	require.False(t, whatsapp.SendOnly(twin))
+	require.NoError(t, m.SetSendOnly("d_2", true, domainChatStorage.SendOnlyScope{}))
+	_, err := b.db.Exec("ALTER TABLE devices RENAME TO devices_away")
+	require.NoError(t, err)
+	require.False(t, whatsapp.SendOnly(plain))
+	require.True(t, whatsapp.SendOnly(private))
+	require.True(t, whatsapp.SendOnly(twin), "its last own reading is older than the change")
+	require.True(t, whatsapp.SendOnly(never), "never read: closed")
+
+	calls := b.hookCalls(plain.JID())
+	whatsapp.HandleEvent(context.Background(), plain, incoming("m1", textMessage()))
+	require.Eventually(t, func() bool { return b.hookCalls(plain.JID()) > calls }, 10*time.Second, 10*time.Millisecond)
+
+	other := types.NewADJID("27820000009", 0, 7)
+	plain.GetClient().Store.ID = &other
+	plain.UpdateStateFromClient()
+	require.True(t, whatsapp.SendOnly(plain), "another number: the old answer is not its")
+}
+
+// Copying a number's history to Chatwoot starts when it connects, but there is
+// none to copy for a send-only number.
+func TestConnectingASendOnlyNumberStartsNoChatwootSync(t *testing.T) {
+	b := newBench(t)
+	started := whatsapp.CountAutoSyncs(t)
+	inst := b.device(t, "d_1", "27820000001")
+	whatsapp.HandleEvent(context.Background(), inst, &events.Connected{})
+	require.Equal(t, 1, *started)
+	require.NoError(t, b.repo.SetDeviceSendOnly("d_1", true, domainChatStorage.SendOnlyScope{}))
+	whatsapp.HandleEvent(context.Background(), inst, &events.Connected{})
+	require.Equal(t, 1, *started)
+}
+
+// Without accounts there is nobody to refuse the link, so the scan settles it.
+func TestPairingWithoutAccountsSettlesSendOnly(t *testing.T) {
+	b := newBench(t)
+	m := whatsapp.SwapDeviceManager(t, b.repo)
+	const number = "27820000001"
+	old := b.device(t, "d_old", number)
+	m.AddDevice(old)
+	whatsapp.HandleEvent(context.Background(), old, incoming("m1", textMessage()))
+	require.NotEmpty(t, b.contentRows(t, old))
+	jid := old.JID()
+	require.NoError(t, b.repo.DeleteDeviceRecord("d_old"))
+	m.RemoveDevice("d_old")
+
+	require.NoError(t, b.repo.SaveDeviceRecord(&domainChatStorage.DeviceRecord{DeviceID: "d_1"}))
+	require.NoError(t, b.repo.SetDeviceSendOnly("d_1", true, domainChatStorage.SendOnlyScope{}))
+	first := b.device(t, "d_1", number)
+	m.AddDevice(first)
+	whatsapp.HandleEvent(context.Background(), first, &events.PairSuccess{ID: *first.GetClient().Store.ID})
+	require.Zero(t, b.rows(t, "messages", jid))
+
+	second := b.device(t, "d_2", number)
+	m.AddDevice(second)
+	whatsapp.HandleEvent(context.Background(), second, &events.PairSuccess{ID: *second.GetClient().Store.ID})
+	require.NoError(t, b.repo.DeleteDeviceRecord("d_1"))
+	require.True(t, whatsapp.SendOnly(second))
+	require.False(t, whatsapp.SendOnly(b.device(t, "d_3", "27820000003")))
+}
+
+// The ids kept for deleting one's own message go after a few days.
+func TestSentIDsAreForgottenInTime(t *testing.T) {
+	b := newBench(t)
+	require.NoError(t, b.repo.RecordSentID("n", "old"))
+	_, err := b.db.Exec(`UPDATE send_only_sent_ids SET sent_at = ?`, time.Now().Add(-73*time.Hour).Unix())
+	require.NoError(t, err)
+	require.NoError(t, b.repo.RecordSentID("n", "new"))
+	count := func() (n int) {
+		require.NoError(t, b.db.QueryRow(`SELECT COUNT(*) FROM send_only_sent_ids`).Scan(&n))
+		return n
+	}
+	require.Equal(t, 1, count())
+	_, err = b.db.Exec(`UPDATE send_only_sent_ids SET sent_at = ?`, time.Now().Add(-73*time.Hour).Unix())
+	require.NoError(t, err)
+	_, err = b.repo.PurgeMessagesBefore(time.Now().Add(-time.Hour))
+	require.NoError(t, err)
+	require.Zero(t, count())
 }

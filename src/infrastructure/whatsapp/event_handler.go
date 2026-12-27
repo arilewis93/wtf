@@ -65,7 +65,10 @@ func handler(ctx context.Context, instance *DeviceInstance, rawEvt any) {
 		handleAppStateSyncComplete(ctx, client, evt)
 	case *events.PairSuccess:
 		instance.ClearPasskeyState()
-		instance.ClearLoginAttempt() // paired: nothing left to resume
+		instance.ClearLoginAttempt()                                 // paired: nothing left to resume
+		if dm := GetDeviceManager(); EventHook == nil && dm != nil { // WTF
+			settleSendOnly(dm, instance)
+		}
 		handlePairSuccess(ctx, evt)
 	case *events.PairPasskeyRequest:
 		handlePairPasskeyRequest(instance, evt)
@@ -286,6 +289,9 @@ func handleLoggedOut(instance *DeviceInstance) {
 	}
 }
 
+// triggerAutoSync is chatwoot.TriggerAutoSync; tests replace it.
+var triggerAutoSync = chatwoot.TriggerAutoSync
+
 func handleConnectionEvents(_ context.Context, client *whatsmeow.Client, instance *DeviceInstance) {
 	if client == nil {
 		return
@@ -333,8 +339,8 @@ func handleConnectionEvents(_ context.Context, client *whatsmeow.Client, instanc
 	// connect — placed before the pushname early-return because a freshly paired
 	// device may connect before its pushname is known.
 	if instance != nil {
-		if repo := instance.GetChatStorage(); repo != nil {
-			chatwoot.TriggerAutoSync(repo, client)
+		if repo := instance.GetChatStorage(); repo != nil && !SendOnly(instance) { // WTF: not for a send-only number
+			triggerAutoSync(repo, client)
 		}
 	}
 

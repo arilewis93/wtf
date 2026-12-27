@@ -11,6 +11,7 @@ import (
 const (
 	RefusalDuplicate  = "duplicate"  // the number is linked to another account
 	RefusalUnreadable = "unreadable" // the number could not be read or checked
+	RefusalSendOnly   = "send_only"  // the sign-in number, linked again as send only
 )
 
 // Slot is what accounts.db remembers about one device slot beyond its owner:

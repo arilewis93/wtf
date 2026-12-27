@@ -45,6 +45,9 @@ func (n numberView) RefusalText() string {
 	if n.Refusal == store.RefusalDuplicate {
 		return "That number is already linked to another account."
 	}
+	if n.Refusal == store.RefusalSendOnly {
+		return "That's the sign-in number, so it can't be send only. Link it without Send only."
+	}
 	return "We couldn't confirm that number. Link it again."
 }
 

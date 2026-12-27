@@ -1,16 +1,13 @@
 package cmd
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	uimcp "github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/usecase"
 	"github.com/stretchr/testify/assert"
@@ -88,15 +85,6 @@ func TestFilesMountedBehindTheAPIGate(t *testing.T) {
 func TestMediaRootHookInstalledAndCleared(t *testing.T) {
 	_, rt, _ := newMultiUserApp(t, uimcp.Deps{})
 	require.NotNil(t, usecase.MediaRootHook)
-	// Files saved as they arrive share the number's own folder with downloads.
-	require.NotNil(t, whatsapp.MediaDirHook)
-	ctx := whatsapp.ContextWithDevice(context.Background(), whatsapp.NewDeviceInstance("d_x", nil, nil))
-	dir, ok := whatsapp.MediaDirHook(ctx)
-	assert.True(t, ok)
-	assert.Equal(t, filepath.Join(rt.MediaRoot, "d_x"), dir)
-	_, ok = whatsapp.MediaDirHook(context.Background())
-	assert.False(t, ok)
 	require.NoError(t, rt.Close())
 	assert.Nil(t, usecase.MediaRootHook)
-	assert.Nil(t, whatsapp.MediaDirHook)
 }

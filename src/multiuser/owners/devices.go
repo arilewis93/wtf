@@ -27,6 +27,10 @@ type ScopedDevices struct {
 	// folder when the whole account is deleted). "" skips the cleanup
 	// RemoveDevice otherwise does when a single number is unlinked.
 	MediaRoot string
+	// Setting reads a slot's send-only setting and the JID it holds now from
+	// storage (whatsapp.DeviceManager.SendOnlySetting). Nil: every slot stands
+	// alone and links are not settled.
+	Setting func(deviceID string) (on bool, jid string, err error)
 	// reserve is st.ReserveOwner; tests swap it to prove the race harness.
 	reserve reserveFunc
 }

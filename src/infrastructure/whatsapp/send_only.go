@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
@@ -23,27 +24,44 @@ import (
 // anything logs, stores, downloads or forwards it. The database refuses the
 // rows as well (chatstorage/sqlite_repository_send_only.go).
 
+// sendOnlyAnswer is a setting as it was last read or saved, and for which number.
+type sendOnlyAnswer struct {
+	jid string
+	on  bool
+}
+
+func (i *DeviceInstance) rememberSendOnly(on bool) {
+	i.sendOnly.Store(&sendOnlyAnswer{jid: i.JID(), on: on})
+}
+
 // SendOnly reports whether inst is send only. The database is the authority.
-// A setting that cannot be read counts as send only: storing a private message
-// cannot be undone. When the slot has no row any more (just unlinked), the last
-// answer stands, so events still in flight are not stored.
+// While it cannot be read, the last answer read for the same number stands, so
+// an ordinary number goes on as it was. With none, the answer is yes: storing a
+// private message cannot be undone. When the slot has no row any more (just
+// unlinked), the last answer stands too, so events still in flight are not
+// stored.
 func SendOnly(inst *DeviceInstance) bool {
 	if inst == nil {
 		return false
 	}
+	last := inst.sendOnly.Load()
 	repo := inst.GetChatStorage()
 	if repo == nil {
-		return inst.sendOnly.Load()
+		return last != nil && last.on
 	}
 	on, found, err := repo.DeviceSendOnly(inst.ID(), inst.JID(), inst.ADJID())
 	if err != nil {
+		if last != nil && last.jid == inst.JID() {
+			logrus.WithError(err).Warnf("[WTF] send only: could not read the setting of %s, so it stays as last read", inst.ID())
+			return last.on
+		}
 		logrus.WithError(err).Errorf("[WTF] send only: could not read the setting of %s, so nothing is stored", inst.ID())
 		return true
 	}
 	if !found {
-		return inst.sendOnly.Load()
+		return last != nil && last.on
 	}
-	inst.sendOnly.Store(on)
+	inst.rememberSendOnly(on)
 	return on
 }
 
@@ -65,26 +83,13 @@ func linkEvent(evt any) bool {
 	return false
 }
 
-// MediaDirHook, when set (multi-user mode only), is the folder a number's
-// arriving files are saved in.
-var MediaDirHook func(ctx context.Context) (dir string, ok bool)
-
 // downloadMedia fetches a file from WhatsApp; tests replace it.
 var downloadMedia = utils.ExtractMedia
 
-// saveMedia is where every arriving file is downloaded: into fallback, or its
-// number's own folder when there is one. A file whose number was made send only
-// while it downloaded is removed again: the switch had already cleared the rest.
-func saveMedia(ctx context.Context, client *whatsmeow.Client, fallback string, file whatsmeow.DownloadableMessage) (utils.ExtractedMedia, error) {
-	dir := fallback
-	if MediaDirHook != nil {
-		if own, ok := MediaDirHook(ctx); ok && own != "" {
-			if err := os.MkdirAll(own, 0o755); err != nil {
-				return utils.ExtractedMedia{}, err
-			}
-			dir = own
-		}
-	}
+// saveMedia is where every arriving file is downloaded. A file whose number was
+// made send only while it downloaded is removed again: the switch had already
+// cleared the rest.
+func saveMedia(ctx context.Context, client *whatsmeow.Client, dir string, file whatsmeow.DownloadableMessage) (utils.ExtractedMedia, error) {
 	extracted, err := downloadMedia(ctx, client, dir, file)
 	if err == nil && SendOnlyFromContext(ctx) {
 		_ = os.Remove(extracted.MediaPath)
@@ -112,8 +117,14 @@ func (m *DeviceManager) SetSendOnly(deviceID string, on bool, scope domainChatSt
 	if err := m.storage.SetDeviceSendOnly(inst.ID(), on, scope); err != nil {
 		return err
 	}
-	inst.sendOnly.Store(on)
-	if !on {
+	// Every slot of the number remembers it, for when the setting cannot be read.
+	for _, other := range m.ListDevices() {
+		if other == inst || (inst.JID() != "" && other.JID() == inst.JID()) ||
+			(other.JID() == "" && slices.Contains(scope.SignedOutSlots, other.ID())) {
+			other.rememberSendOnly(on)
+		}
+	}
+	if !on || scope.NumberShared {
 		return nil
 	}
 	jids := []string{inst.JID(), inst.ADJID()}
@@ -126,6 +137,32 @@ func (m *DeviceManager) SetSendOnly(deviceID string, on bool, scope domainChatSt
 		}
 	}
 	return removeHistoryDumps(jids)
+}
+
+// SendOnlySetting reads slot deviceID's setting and number from the database
+// and says so when it cannot: SendOnly's "yes" then must not lead to a delete.
+func (m *DeviceManager) SendOnlySetting(deviceID string) (on bool, jid string, err error) {
+	inst, ok := m.GetDevice(deviceID)
+	if !ok || inst == nil || m.storage == nil {
+		return false, "", nil
+	}
+	inst.UpdateStateFromClient()
+	on, _, err = m.storage.DeviceSendOnly(inst.ID(), inst.JID(), inst.ADJID())
+	return on, inst.JID(), err
+}
+
+// settleSendOnly runs as a slot is paired on a server without accounts (with
+// them, owners.ScopedDevices.SettleLink does, once the link is accepted). A
+// send-only slot's number is known now, so what was kept for it goes, and a
+// slot paired to a number that is send only becomes so itself.
+func settleSendOnly(m *DeviceManager, inst *DeviceInstance) {
+	on, jid, err := m.SendOnlySetting(inst.ID())
+	if err == nil && on && jid != "" {
+		err = m.SetSendOnly(inst.ID(), true, domainChatStorage.SendOnlyScope{})
+	}
+	if err != nil {
+		logrus.WithError(err).Errorf("[WTF] send only: could not settle %s after it was linked", inst.ID())
+	}
 }
 
 // removeHistoryDumps deletes the history files written for the numbers in

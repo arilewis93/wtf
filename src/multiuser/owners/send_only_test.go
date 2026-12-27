@@ -263,3 +263,113 @@ func TestSendOnlyIsRefusedWhileTheNumberIsAlsoAnotherUsers(t *testing.T) {
 	require.NoError(t, x.svc.SetSendOnly(x.a, "d_a2", domainDevice.SendOnlyChange{On: true, ConfirmDelete: true}))
 	require.True(t, x.isOn(t, x.a, "d_a1"))
 }
+
+// Making a number send only and choosing the sign-in number each check what
+// the other writes, so neither may run while the other does.
+func TestSetSendOnlyWaitsForTheSigninNumberToBeChosen(t *testing.T) {
+	x := newSendOnlyBench(t)
+	SigninNumberMu.Lock()
+	done := make(chan error, 1)
+	go func() { done <- x.svc.SetSendOnly(x.a, "d_a1", domainDevice.SendOnlyChange{On: true}) }()
+	select {
+	case <-done:
+		SigninNumberMu.Unlock()
+		t.Fatal("changed while the sign-in number was being chosen")
+	case <-time.After(300 * time.Millisecond):
+	}
+	require.NoError(t, x.st.SetSetting(context.Background(), store.SettingServiceDeviceID, "d_a1", ""))
+	SigninNumberMu.Unlock()
+	require.ErrorIs(t, <-done, pkgError.ErrSendOnlyServiceNumber)
+	require.False(t, x.isOn(t, x.a, "d_a1"))
+}
+
+// settleBench lets a test say what storage answers for each slot; an entry of
+// numbers with no JID is a slot that is signed out.
+func settleBench(t *testing.T) (x *sendOnlyBench, scoped *ScopedDevices, broken map[string]error) {
+	x, broken = newSendOnlyBench(t), map[string]error{}
+	scoped = x.svc.(*ScopedDevices)
+	scoped.Setting = func(id string) (bool, string, error) {
+		if err := broken[id]; err != nil {
+			return false, "", err
+		}
+		return x.m.SendOnlySetting(id)
+	}
+	return x, scoped, broken
+}
+
+func (x *sendOnlyBench) signOut(t *testing.T, id, phone string, sendOnly bool) {
+	t.Helper()
+	x.m.RemoveDevice(id)
+	x.m.AddDevice(whatsapp.NewDeviceInstance(id, nil, x.repo))
+	require.NoError(t, x.repo.DeleteDeviceRecord(id))
+	require.NoError(t, x.repo.SaveDeviceRecord(&domainChatStorage.DeviceRecord{DeviceID: id}))
+	require.NoError(t, x.repo.SetDeviceSendOnly(id, sendOnly, domainChatStorage.SendOnlyScope{}))
+	require.NoError(t, x.st.RecordIdentity(context.Background(), id, phone, ""))
+}
+
+// A signed-out slot of the same number that is still marked send only is old
+// news to a link that is up, or to one the account's other live link answers for.
+func TestAnOldSignedOutSlotDoesNotChangeALiveLink(t *testing.T) {
+	x, scoped, _ := settleBench(t)
+	x.signOut(t, "d_a2", "27820000001", true)
+	x.keep(t, "d_a1", aliceJID)
+	require.NoError(t, scoped.SettleLinks(context.Background()))
+	require.False(t, x.isOn(t, x.a, "d_a1"))
+	require.NotZero(t, x.stored(t, "d_a1"))
+
+	full, err := types.ParseJID(aliceJID)
+	require.NoError(t, err)
+	require.NoError(t, x.st.SetOwner(context.Background(), "d_a3", callerID(x.a)))
+	x.m.AddDevice(whatsapp.NewDeviceInstance("d_a3", &whatsmeow.Client{Store: &waStore.Device{ID: &full}}, x.repo))
+	require.NoError(t, x.repo.SaveDeviceRecord(&domainChatStorage.DeviceRecord{DeviceID: "d_a3", JID: aliceJID}))
+	require.NoError(t, scoped.SettleLink(context.Background(), "d_a3", false))
+	require.False(t, x.isOn(t, x.a, "d_a3"))
+	require.NotZero(t, x.stored(t, "d_a1"))
+	x.m.RemoveDevice("d_a3")
+	require.NoError(t, x.repo.DeleteDeviceRecord("d_a3"))
+
+	// With no live link to answer for it, the new one takes it over.
+	require.NoError(t, scoped.SettleLink(context.Background(), "d_a1", false))
+	require.True(t, x.isOn(t, x.a, "d_a1"))
+}
+
+// A setting that cannot be read is an error for the caller to refuse the link
+// on. It is never taken for "send only", which would delete what is stored.
+func TestALinkIsNotSettledOnASettingThatCannotBeRead(t *testing.T) {
+	x, scoped, broken := settleBench(t)
+	x.signOut(t, "d_a2", "27820000001", true)
+	x.keep(t, "d_a1", aliceJID)
+	for _, id := range []string{"d_a1", "d_a2"} {
+		broken[id] = sql.ErrConnDone
+		require.ErrorIs(t, scoped.SettleLink(context.Background(), "d_a1", false), sql.ErrConnDone, id)
+		require.False(t, x.isOn(t, x.a, "d_a1"))
+		require.NotZero(t, x.stored(t, "d_a1"))
+		delete(broken, id)
+	}
+}
+
+// Rows and files kept under the account's other slots of the number go too.
+func TestSendOnlyClearsTheAccountsOtherSlotsOfTheNumber(t *testing.T) {
+	x, _, _ := settleBench(t)
+	x.signOut(t, "d_a2", "27820000001", false)
+	x.keep(t, "d_a2", "d_a2") // kept under the slot id, before a number was known
+	x.keep(t, "d_b1", bobJID)
+	err := x.svc.SetSendOnly(x.a, "d_a1", domainDevice.SendOnlyChange{On: true})
+	require.ErrorIs(t, err, pkgError.ErrSendOnlyConfirmDelete)
+	require.NoError(t, x.svc.SetSendOnly(x.a, "d_a1", domainDevice.SendOnlyChange{On: true, ConfirmDelete: true}))
+	n, err := x.repo.CountDeviceContent("d_a2", domainChatStorage.SendOnlyScope{})
+	require.NoError(t, err)
+	require.Zero(t, n)
+	require.NoDirExists(t, filepath.Join(x.media, "d_a2"))
+	require.True(t, x.isOn(t, x.a, "d_a2"))
+	require.NotZero(t, x.stored(t, "d_b1"))
+	require.FileExists(t, filepath.Join(x.media, "d_b1", "chat", "a.jpg"))
+
+	require.NoError(t, x.svc.SetSendOnly(x.a, "d_a1", domainDevice.SendOnlyChange{On: false}))
+	require.False(t, x.isOn(t, x.a, "d_a2"), "it would bring the setting back at the next link")
+}
+
+func callerID(ctx context.Context) string {
+	u, _ := auth.UserFrom(ctx)
+	return u.ID
+}

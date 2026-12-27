@@ -74,6 +74,12 @@ func TestHandleMessageDispatch(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, svc.reacted)
 		assert.Equal(t, "👍", svc.reacted.Emoji)
+		_, err = h.handleMessage(deviceCtx(), callReq(withAction("react", map[string]any{"sender": "628111"})))
+		require.NoError(t, err)
+		assert.Equal(t, "628111", svc.reacted.Sender)
+		_, err = h.handleMessage(deviceCtx(), callReq(withAction("revoke", map[string]any{"sender": "628111"})))
+		require.NoError(t, err)
+		assert.Equal(t, "628111", svc.revoked.Sender)
 	})
 
 	t.Run("edit", func(t *testing.T) {

@@ -188,6 +188,8 @@ func getVideoMetadata(videoPath string) videoMetadata {
 type serviceSend struct {
 	appService      app.IAppUsecase
 	chatStorageRepo domainChatStorage.IChatStorageRepository
+	// WTF: tests replace it; nil sends for real.
+	sendMessageFn func(ctx context.Context, client *whatsmeow.Client, recipient types.JID, msg *waE2E.Message) (whatsmeow.SendResponse, error)
 }
 
 func NewSendService(appService app.IAppUsecase, chatStorageRepo domainChatStorage.IChatStorageRepository) domainSend.ISendUsecase {
@@ -202,12 +204,19 @@ func NewSendService(appService app.IAppUsecase, chatStorageRepo domainChatStorag
 // "reach-out timelock" rejection is a WhatsApp server-side restriction that the
 // client cannot retry around, so it is surfaced as-is via normalizeSendError.
 func (service serviceSend) wrapSendMessage(ctx context.Context, client *whatsmeow.Client, recipient types.JID, msg *waE2E.Message, content string) (whatsmeow.SendResponse, error) {
-	ts, err := client.SendMessage(ctx, recipient, msg)
+	send := service.sendMessageFn
+	if send == nil {
+		send = func(ctx context.Context, client *whatsmeow.Client, recipient types.JID, msg *waE2E.Message) (whatsmeow.SendResponse, error) {
+			return client.SendMessage(ctx, recipient, msg)
+		}
+	}
+	ts, err := send(ctx, client, recipient, msg)
 	if err != nil {
 		return whatsmeow.SendResponse{}, normalizeSendError(err)
 	}
 
-	if whatsapp.SendOnlyFromContext(ctx) { // WTF: nothing to keep (storage would refuse it too)
+	if whatsapp.SendOnlyFromContext(ctx) { // WTF: only the id is kept (storage would refuse the rest too)
+		recordSent(ctx, service.chatStorageRepo, ts.ID)
 		return ts, nil
 	}
 

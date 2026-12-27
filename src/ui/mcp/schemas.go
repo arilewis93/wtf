@@ -88,6 +88,7 @@ const messageSchema = `{
     "message_id": {"type": "string", "description": "The WhatsApp message ID"},
     "device_id": {"type": "string", "description": "Act as this device instead of the connection default"},
     "emoji": {"type": "string", "description": "action=react: emoji to react with; empty string removes the reaction"},
+    "sender": {"type": "string", "description": "action=react/revoke: phone number or JID of the person who sent the message. Needed only when this server has no copy of it, as for a send-only number acting on a message it did not send"},
     "message": {"type": "string", "description": "action=edit: replacement text (works ~15 minutes after send)"},
     "link": {"type": "string", "description": "action=edit: optional URL; the edit is sent with a rich link preview for it, like send link (appended to message if absent)"}
   },

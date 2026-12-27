@@ -167,6 +167,12 @@ type IChatStorageRepository interface {
 	// WTF: CountDeviceContent counts the messages, chats and polls that
 	// SetDeviceSendOnly(deviceID, true, scope) would delete, or refuses alike.
 	CountDeviceContent(deviceID string, scope SendOnlyScope) (int64, error)
+	// WTF: RecordSentID remembers, for a few days, the id of a message a
+	// send-only number sent (not who to, nor what), and MessageWasSent whether
+	// any of keys (slot id, JID) sent it. It is how the number can still delete
+	// its own message while nothing else of it is kept.
+	RecordSentID(deviceID, messageID string) error
+	MessageWasSent(messageID string, keys ...string) (bool, error)
 
 	// Schema operations
 	InitializeSchema() error

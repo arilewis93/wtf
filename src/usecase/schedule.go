@@ -478,7 +478,7 @@ func (s *ScheduleService) deliver(ctx context.Context, job *domainChatStorage.Sc
 	response, err := s.dispatch(ctx, job)
 	if err != nil {
 		var validationErr pkgError.ValidationError
-		if errors.As(err, &validationErr) || errors.Is(err, errScheduledPayload) {
+		if errors.As(err, &validationErr) || errors.Is(err, errScheduledPayload) || errors.Is(err, pkgError.ErrSendOnly) { // WTF: a forward has nothing to copy, now or later
 			_ = s.repo.FailScheduledSend(job.ID, job.LeaseToken, err.Error())
 			s.cleanupAssets(job)
 			return err

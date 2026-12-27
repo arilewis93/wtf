@@ -1,0 +1,313 @@
+package multiuser
+
+import (
+	"context"
+	"database/sql"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
+	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatstorage"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/auth"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/store"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/websocket"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/usecase"
+	"github.com/stretchr/testify/require"
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/store/sqlstore"
+	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
+)
+
+const linkPhone = "27825550177"
+
+// linkBench is a whole multi-user runtime: real accounts, chat storage,
+// WhatsApp store and device manager. Numbers are linked by firing the event
+// WhatsApp's library fires when a phone has scanned the code.
+type linkBench struct {
+	rt       *Runtime
+	repo     domainChatStorage.IChatStorageRepository
+	db       *sql.DB
+	wa       *sqlstore.Container
+	dm       *whatsapp.DeviceManager
+	settings Settings
+	ann, ben *store.User
+	device   uint16
+}
+
+func newLinkBench(t *testing.T) *linkBench {
+	t.Helper()
+	db, err := sql.Open(sqlite.DriverName, sqlite.FormatChatStorageURI("file:"+filepath.Join(t.TempDir(), "chat.db"), true, true))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	b := &linkBench{db: db, repo: chatstorage.NewStorageRepository(db), wa: newRuntimeTestSQLStore(t)}
+	require.NoError(t, b.repo.InitializeSchema())
+	oldMedia, oldStorage := config.PathMedia, config.PathStorages
+	config.PathMedia, config.PathStorages = t.TempDir(), t.TempDir()
+	t.Cleanup(func() { config.PathMedia, config.PathStorages = oldMedia, oldStorage })
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done) })
+	go func() { // stands in for the browser hub, which nothing here runs
+		for {
+			select {
+			case <-websocket.Broadcast:
+			case <-done:
+				return
+			}
+		}
+	}()
+	b.settings = Settings{Enabled: true, DBURI: "file:" + filepath.Join(t.TempDir(), "a.db"), ProductName: "WTF", DefaultMaxDevices: 9,
+		PublicURL: "https://wtf.test", SessionSecret: []byte("0123456789abcdef0123456789abcdef"), Superadmins: map[string]bool{}}
+	b.start(t)
+	b.ann, err = b.rt.Store.CreateUserWithLimit(context.Background(), "+27825550101", 9)
+	require.NoError(t, err)
+	b.ben, err = b.rt.Store.CreateUserWithLimit(context.Background(), "+27825550102", 9)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = b.rt.Close() })
+	return b
+}
+
+// start builds the manager and the runtime over the same databases, as a boot does.
+func (b *linkBench) start(t *testing.T) {
+	t.Helper()
+	b.dm = whatsapp.NewDeviceManager(b.wa, nil, b.repo)
+	require.NoError(t, b.dm.LoadExistingDevices(context.Background()))
+	rt, err := Setup(b.settings, b.dm, usecase.NewDeviceService(b.dm, nil), t.TempDir())
+	require.NoError(t, err)
+	b.rt = rt
+}
+
+func (b *linkBench) restart(t *testing.T) {
+	t.Helper()
+	require.NoError(t, b.rt.Close())
+	b.start(t)
+	b.rt.Start(b.repo)
+}
+
+func as(u *store.User) context.Context { return auth.WithUser(context.Background(), u) }
+
+func (b *linkBench) slot(t *testing.T, u *store.User, sendOnly bool) string {
+	t.Helper()
+	var dev *domainDevice.Device
+	var err error
+	if sendOnly {
+		dev, err = domainDevice.AddSendOnly(as(u), b.rt.Devices, "", nil)
+	} else {
+		dev, err = b.rt.Devices.AddDevice(as(u), "", nil)
+	}
+	require.NoError(t, err)
+	return dev.ID
+}
+
+// scan pairs slot id with phone without telling anybody yet.
+func (b *linkBench) scan(t *testing.T, id, phone string) *whatsapp.DeviceInstance {
+	t.Helper()
+	b.device++
+	dev := newRuntimeTestStoreDevice(t, b.wa, types.NewADJID(phone, types.WhatsAppDomain, uint8(b.device)), "Ann")
+	inst, ok := b.dm.GetDevice(id)
+	require.True(t, ok)
+	inst.SetClient(whatsmeow.NewClient(dev, nil))
+	inst.UpdateStateFromClient()
+	require.NoError(t, b.repo.SaveDeviceRecord(&domainChatStorage.DeviceRecord{DeviceID: id, JID: inst.JID(), ADJID: inst.ADJID()}))
+	return inst
+}
+
+// link pairs slot id with phone and waits until the link is accepted, or
+// refused and logged out again.
+func (b *linkBench) link(t *testing.T, id, phone string) (accepted bool) {
+	t.Helper()
+	inst := b.scan(t, id, phone)
+	whatsapp.EventHook(context.Background(), inst, &events.PairSuccess{})
+	require.Eventually(t, func() bool {
+		sl, err := b.rt.Store.SlotOf(context.Background(), id)
+		require.NoError(t, err)
+		accepted = sl.LastPhone == phone && sl.Refusal == "" && inst.JID() != ""
+		return accepted || (sl.Refusal != "" && inst.JID() == "")
+	}, 6*time.Second, 10*time.Millisecond)
+	return accepted
+}
+
+func (b *linkBench) sendOnly(t *testing.T, id string) bool {
+	t.Helper()
+	inst, ok := b.dm.GetDevice(id)
+	require.True(t, ok)
+	return whatsapp.SendOnly(inst)
+}
+
+// message writes one received message for phone, as the event handler would.
+func (b *linkBench) message(t *testing.T, id, phone string) {
+	t.Helper()
+	require.NoError(t, b.repo.StoreMessage(&domainChatStorage.Message{ID: id, ChatJID: "27839990000@s.whatsapp.net",
+		DeviceID: phone + "@s.whatsapp.net", Sender: "27839990000@s.whatsapp.net", Content: "private", Timestamp: time.Now()}))
+}
+
+func (b *linkBench) kept(t *testing.T, phone string) (n int) {
+	t.Helper()
+	require.NoError(t, b.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE device_id = ?`, phone+"@s.whatsapp.net").Scan(&n))
+	return n
+}
+
+// The same person links a send-only number again. The new link is send only in
+// its own right, whatever then becomes of the first one.
+func TestASecondLinkOfASendOnlyNumberStaysSendOnly(t *testing.T) {
+	leave := map[string]func(t *testing.T, b *linkBench, id string){
+		"removed": func(t *testing.T, b *linkBench, id string) {
+			require.NoError(t, b.rt.Devices.RemoveDevice(as(b.ann), id))
+		},
+		"logged out": func(t *testing.T, b *linkBench, id string) {
+			require.NoError(t, b.rt.Devices.LogoutDevice(as(b.ann), id))
+		},
+	}
+	for name, gone := range leave {
+		for _, order := range []string{"send only first", "send only second"} {
+			t.Run(name+", "+order, func(t *testing.T) {
+				b := newLinkBench(t)
+				first := b.slot(t, b.ann, order == "send only first")
+				require.True(t, b.link(t, first, linkPhone))
+				second := b.slot(t, b.ann, order == "send only second")
+				require.True(t, b.link(t, second, linkPhone))
+				require.True(t, b.sendOnly(t, first))
+				require.True(t, b.sendOnly(t, second))
+
+				// The one that goes is the one the person marked; the other stays.
+				marked, other := first, second
+				if order == "send only second" {
+					marked, other = second, first
+				}
+				gone(t, b, marked)
+				require.True(t, b.sendOnly(t, other))
+				b.message(t, "m1", linkPhone)
+				require.Zero(t, b.kept(t, linkPhone))
+
+				b.restart(t)
+				require.True(t, b.sendOnly(t, other))
+				b.message(t, "m2", linkPhone)
+				require.Zero(t, b.kept(t, linkPhone))
+			})
+		}
+	}
+}
+
+// Signing a send-only number out and linking it again in a new slot is still
+// the number the person made send only.
+func TestASendOnlyNumberLinkedAgainAfterSigningOutStaysSendOnly(t *testing.T) {
+	b := newLinkBench(t)
+	first := b.slot(t, b.ann, true)
+	require.True(t, b.link(t, first, linkPhone))
+	require.NoError(t, b.rt.Devices.LogoutDevice(as(b.ann), first))
+	second := b.slot(t, b.ann, false)
+	require.True(t, b.link(t, second, linkPhone))
+	require.True(t, b.sendOnly(t, second))
+
+	// Turned off, it stays off: the old slot does not bring it back.
+	require.NoError(t, b.rt.Devices.SetSendOnly(as(b.ann), second, domainDevice.SendOnlyChange{}))
+	b.message(t, "m1", linkPhone)
+	b.restart(t)
+	require.False(t, b.sendOnly(t, second))
+	require.NoError(t, b.rt.Devices.LogoutDevice(as(b.ann), second))
+	third := b.slot(t, b.ann, false)
+	require.True(t, b.link(t, third, linkPhone))
+	require.False(t, b.sendOnly(t, third))
+	require.Equal(t, 1, b.kept(t, linkPhone))
+}
+
+// A link that is refused changes nothing for the account that has the number.
+func TestARefusedLinkCannotMakeSomebodyElsesNumberSendOnly(t *testing.T) {
+	b := newLinkBench(t)
+	anns := b.slot(t, b.ann, false)
+	require.True(t, b.link(t, anns, linkPhone))
+	b.message(t, "m1", linkPhone)
+	bens := b.slot(t, b.ben, true)
+	require.False(t, b.link(t, bens, linkPhone))
+	require.False(t, b.sendOnly(t, anns))
+	require.Equal(t, 1, b.kept(t, linkPhone))
+	b.message(t, "m2", linkPhone)
+	require.Equal(t, 2, b.kept(t, linkPhone))
+
+	// Nor does Ben's own send-only slot reach a later link of Ann's.
+	again := b.slot(t, b.ann, false)
+	require.True(t, b.link(t, again, linkPhone))
+	require.False(t, b.sendOnly(t, again))
+	require.Equal(t, 2, b.kept(t, linkPhone))
+}
+
+// What an account kept for a number goes when that number is linked in a
+// send-only slot: turning send only off later must not bring it back.
+func TestLinkingInASendOnlySlotClearsWhatTheAccountKeptForThatNumber(t *testing.T) {
+	b := newLinkBench(t)
+	first := b.slot(t, b.ann, false)
+	require.True(t, b.link(t, first, linkPhone))
+	b.message(t, "m1", linkPhone)
+	photo := filepath.Join(config.PathMedia, first, "chat", "a.jpg")
+	require.NoError(t, os.MkdirAll(filepath.Dir(photo), 0o755))
+	require.NoError(t, os.WriteFile(photo, []byte("x"), 0o600))
+	dump := filepath.Join(config.PathStorages, "history-1-"+linkPhone+"@s.whatsapp.net-1-RECENT.json")
+	require.NoError(t, os.WriteFile(dump, []byte("x"), 0o600))
+	other := b.slot(t, b.ann, false)
+	require.True(t, b.link(t, other, "27825550188"))
+	b.message(t, "m1", "27825550188")
+	require.NoError(t, b.rt.Devices.LogoutDevice(as(b.ann), first))
+	require.Equal(t, 1, b.kept(t, linkPhone))
+
+	second := b.slot(t, b.ann, true)
+	require.Equal(t, 1, b.kept(t, linkPhone), "whose number it will be is not known yet")
+	require.True(t, b.link(t, second, linkPhone))
+	require.Zero(t, b.kept(t, linkPhone))
+	require.NoFileExists(t, photo)
+	require.NoFileExists(t, dump)
+	require.Equal(t, 1, b.kept(t, "27825550188"), "another number of the same account")
+	require.NoError(t, b.rt.Devices.SetSendOnly(as(b.ann), second, domainDevice.SendOnlyChange{}))
+	require.Zero(t, b.kept(t, linkPhone))
+}
+
+// The same number, but another account has had it too: those rows may be theirs.
+func TestLinkingInASendOnlySlotLeavesAnotherAccountsMessages(t *testing.T) {
+	b := newLinkBench(t)
+	bens := b.slot(t, b.ben, false)
+	require.True(t, b.link(t, bens, linkPhone))
+	b.message(t, "m1", linkPhone)
+	require.NoError(t, b.rt.Devices.LogoutDevice(as(b.ben), bens))
+	dump := filepath.Join(config.PathStorages, "history-1-"+linkPhone+"@s.whatsapp.net-1-RECENT.json")
+	require.NoError(t, os.WriteFile(dump, []byte("{}"), 0o600))
+
+	anns := b.slot(t, b.ann, true)
+	require.True(t, b.link(t, anns, linkPhone))
+	require.True(t, b.sendOnly(t, anns))
+	require.Equal(t, 1, b.kept(t, linkPhone))
+	require.FileExists(t, dump)
+	rec, err := b.repo.GetDeviceRecord(bens)
+	require.NoError(t, err)
+	require.False(t, rec.SendOnly)
+}
+
+// The sign-in number has to receive, so it cannot be linked a second time as
+// send only: the two links would share one setting.
+func TestTheSigninNumberCannotBeLinkedAgainAsSendOnly(t *testing.T) {
+	b := newLinkBench(t)
+	signin := b.slot(t, b.ann, false)
+	require.True(t, b.link(t, signin, linkPhone))
+	require.NoError(t, b.rt.Store.SetSetting(context.Background(), store.SettingServiceDeviceID, signin, b.ann.ID))
+	b.message(t, "m1", linkPhone)
+	second := b.slot(t, b.ann, true)
+	require.False(t, b.link(t, second, linkPhone))
+	require.False(t, b.sendOnly(t, signin))
+	require.Equal(t, 1, b.kept(t, linkPhone))
+}
+
+// A restart between the scan and its acceptance: the next start settles it.
+func TestAStartSettlesALinkThatWasNeverAccepted(t *testing.T) {
+	b := newLinkBench(t)
+	first := b.slot(t, b.ann, true)
+	require.True(t, b.link(t, first, linkPhone))
+	second := b.slot(t, b.ann, false)
+	b.scan(t, second, linkPhone) // no event: the server stopped here
+	b.restart(t)
+	require.NoError(t, b.rt.Devices.RemoveDevice(as(b.ann), first))
+	require.True(t, b.sendOnly(t, second))
+}

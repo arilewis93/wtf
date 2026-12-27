@@ -178,6 +178,13 @@ type SendOnlyScope struct {
 	// to one of them as well is refused with ErrNumberInUse. Empty without
 	// accounts.
 	OthersSlots []string
+	// SignedOutSlots are the same account's other slots that last held this
+	// number and hold none now: the setting is the number's, so it is theirs too.
+	SignedOutSlots []string
+	// NumberShared says another account has had this number, so what is stored
+	// under the number itself may be theirs and is left alone. What is stored
+	// under the account's own slots goes all the same.
+	NumberShared bool
 }
 
 // ErrNumberInUse refuses a send-only change to a number another account holds.

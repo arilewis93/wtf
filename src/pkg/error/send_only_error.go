@@ -20,6 +20,10 @@ func (e SendOnlyError) StatusCode() int { return http.StatusConflict }
 var (
 	// ErrSendOnly answers every read of what a send-only number said or was sent.
 	ErrSendOnly = SendOnlyError{"SEND_ONLY", "This number is send only: its chats, messages and media are not kept here."}
+	// ErrSendOnlyWhoseMessage answers reacting to or deleting a message that may be somebody else's.
+	ErrSendOnlyWhoseMessage = SendOnlyError{"SEND_ONLY", "This number is send only, so it isn't known here who sent that message. Give its sender."}
+	// ErrSendOnlyNotOwnMessage answers editing a message the number is not known to have sent.
+	ErrSendOnlyNotOwnMessage = SendOnlyError{"SEND_ONLY", "This number is send only, so only a message it sent from here in the last three days can be edited."}
 	// ErrSendOnlyConfirmDelete answers turning it on while something is stored, until the caller confirms.
 	ErrSendOnlyConfirmDelete = SendOnlyError{"SEND_ONLY_CONFIRM_DELETE", "Turning on send only deletes the messages, chats and media stored here for this number. Nothing has changed yet. Send confirm_delete: true to go ahead."}
 	// ErrSendOnlyServiceNumber answers making the sign-in number send only, and the reverse.

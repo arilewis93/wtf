@@ -4,7 +4,9 @@ import (
 	"context"
 	"testing"
 
+	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/websocket"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types/events"
 	waLog "go.mau.fi/whatsmeow/util/log"
@@ -35,4 +37,36 @@ func SwapMediaDownload(t *testing.T, get func(dir string) (string, error)) {
 		return utils.ExtractedMedia{MediaPath: path}, err
 	}
 	t.Cleanup(func() { downloadMedia = old })
+}
+
+// CountAutoSyncs counts the Chatwoot history copies started during one test.
+func CountAutoSyncs(t *testing.T) *int {
+	n, old := new(int), triggerAutoSync
+	triggerAutoSync = func(domainChatStorage.IChatStorageRepository, *whatsmeow.Client) { *n++ }
+	t.Cleanup(func() { triggerAutoSync = old })
+	return n
+}
+
+// SwapDeviceManager makes a new manager over repo the global one for one test,
+// and reads the browser broadcasts nothing else would.
+func SwapDeviceManager(t *testing.T, repo domainChatStorage.IChatStorageRepository) *DeviceManager {
+	m, old := NewDeviceManager(nil, nil, repo), GetDeviceManager()
+	set := func(dm *DeviceManager) {
+		globalStateMu.Lock()
+		deviceManager = dm
+		globalStateMu.Unlock()
+	}
+	set(m)
+	done := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-websocket.Broadcast:
+			case <-done:
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() { set(old); close(done) })
+	return m
 }

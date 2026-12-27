@@ -37,6 +37,30 @@ shown once) for the REST API: `Authorization: Bearer wtfk_…`. A key acts as
 its owner on all their numbers, never opens a page, and stops working the
 moment it is revoked or its owner is disabled. Downloaded media is fetched,
 owner-checked, from `/files/<device id>/…` with the same key or session.
+`DELETE /api-keys/current` revokes the key that calls it.
+
+A key can be made for **one number** instead, to give to another app: choose the
+number under "What it can do". It can send from that number (not schedule), read
+that number's status, look up whether a number is on WhatsApp, and revoke
+itself. Everything else answers 403 `KEY_SCOPE_REFUSED`, any other number 404,
+and it never has its owner's admin rights. It stops working when the number is
+removed or the slot is linked to another number. A release from before these
+keys does not accept them.
+
+A key made for a new account through `/admin/api/users` is named after the key
+that asked for it.
+
+**Unlinking** — removing a number always clears it here. `whatsapp_logged_out`
+in the answer (REST and MCP) is true only when WhatsApp confirmed the logout.
+When it is false, the phone may still list this server: log it out in WhatsApp,
+under Settings, Linked devices.
+
+**Preview cards** — `link_preview: true` on `POST /send/message` adds a card for
+the first link in the text. The text is not changed, and the message goes out
+without a card if none can be made within 4 seconds.
+
+**Lookups** — when WhatsApp does not answer whether a number uses it, the call
+answers 502 `LOOKUP_FAILED`, never "not on WhatsApp".
 
 In multi-user mode, Basic Auth (including on `/mcp`), the bundled gowa-ui dashboard, `/statics`,
 global webhooks, auto-reply and the upstream `/ws` route are all forced off —

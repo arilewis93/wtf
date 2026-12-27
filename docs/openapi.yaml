@@ -529,11 +529,27 @@ paths:
           description: Device ID
       responses:
         '200':
-          description: OK
+          description: >-
+            Done here. results.whatsapp_logged_out is true only when WhatsApp confirmed
+            the logout (WTF). When false, what was here is gone all the same, but the
+            phone may still list this server: log it out in WhatsApp, under Settings,
+            Linked devices.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/GenericResponse'
+                allOf:
+                  - $ref: '#/components/schemas/GenericResponse'
+                  - type: object
+                    properties:
+                      results:
+                        type: object
+                        properties:
+                          device_id:
+                            type: string
+                            example: 'my-device-id'
+                          whatsapp_logged_out:
+                            type: boolean
+                            example: true
         '404':
           description: Device not found
           content:
@@ -647,11 +663,27 @@ paths:
           description: Device ID
       responses:
         '200':
-          description: OK
+          description: >-
+            Done here. results.whatsapp_logged_out is true only when WhatsApp confirmed
+            the logout (WTF). When false, what was here is gone all the same, but the
+            phone may still list this server: log it out in WhatsApp, under Settings,
+            Linked devices.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/GenericResponse'
+                allOf:
+                  - $ref: '#/components/schemas/GenericResponse'
+                  - type: object
+                    properties:
+                      results:
+                        type: object
+                        properties:
+                          device_id:
+                            type: string
+                            example: 'my-device-id'
+                          whatsapp_logged_out:
+                            type: boolean
+                            example: true
         '404':
           description: Device not found
           content:
@@ -733,6 +765,46 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
 
+  /api-keys/current:
+    delete:
+      operationId: revokeCurrentApiKey
+      tags:
+        - app
+      summary: Revoke the API key making this call (WTF)
+      description: Multi-user mode only. Works for a key of any scope. The key stops working at once.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Revoked
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: integer
+                    example: 200
+                  code:
+                    type: string
+                    example: SUCCESS
+                  message:
+                    type: string
+                    example: API key revoked
+                  results:
+                    type: object
+                    properties:
+                      name:
+                        type: string
+                        example: JoynUs
+        '400':
+          description: 'NO_API_KEY: the call was made with a browser session, not a key'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '401':
+          description: The key is unknown or already revoked
   /devices/{device_id}/send-only:
     put:
       operationId: setDeviceSendOnly
@@ -1268,6 +1340,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '502':
+          description: 'LOOKUP_FAILED (WTF): WhatsApp did not answer whether the number uses it. It says nothing about the number; try again.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorLookupFailed'
         '500':
           description: Internal Server Error
           content:
@@ -1358,6 +1436,14 @@ paths:
                   type: boolean
                   example: false
                   description: Show the reshare button to status viewers. Requires `phone` to be `status@broadcast`; GOWA rejects the field for any other recipient.
+                link_preview:
+                  type: boolean
+                  default: false
+                  description: >-
+                    WTF: add a preview card for the first link in the message. The text is
+                    not changed. The page is fetched by the server (never from a private
+                    address); if that takes more than 4 seconds or fails, the message is
+                    sent without a card.
       responses:
         '200':
           description: OK
@@ -1371,6 +1457,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '502':
+          description: 'LOOKUP_FAILED (WTF): WhatsApp did not answer whether the number uses it. It says nothing about the number; try again.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorLookupFailed'
         '500':
           description: Internal Server Error
           content:
@@ -4576,7 +4668,13 @@ components:
       description: >-
         WTF multi-user mode only: a personal API key (wtfk_...) made on the
         Account page. It acts as its owner on their own numbers only. Basic
-        Auth is off in multi-user mode.
+        Auth is off in multi-user mode. A key made for one number may only call
+        GET /devices (its own number), GET /devices/{device_id} and its /status,
+        GET /user/check, POST /send/{message,image,file,video,sticker,contact,link,
+        location,audio,poll} without scheduled_at, and DELETE /api-keys/current.
+        Anything else answers 403 KEY_SCOPE_REFUSED; naming another device in the
+        path, a header, the query or the body answers 404 NOT_FOUND. It needs no
+        X-Device-Id. It stops working (401) when its number is removed or replaced.
   schemas:
     ChatwootDeviceConfig:
       type: object
@@ -5611,6 +5709,18 @@ components:
           type: object
           nullable: true
           example: null
+    ErrorLookupFailed:
+      type: object
+      properties:
+        status:
+          type: integer
+          example: 502
+        code:
+          type: string
+          example: LOOKUP_FAILED
+        message:
+          type: string
+          example: WhatsApp did not answer whether this number uses it. Try again.
     ErrorNotFound:
       type: object
       properties:

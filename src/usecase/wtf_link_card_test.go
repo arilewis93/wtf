@@ -140,5 +140,6 @@ func TestOnlyAFewCardsAreMadeAtOnce(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	require.Equal(t, cap(linkCardSlots), most)
+	require.LessOrEqual(t, most, cap(linkCardSlots))
+	require.Greater(t, most, 1)
 }

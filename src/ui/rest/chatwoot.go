@@ -14,6 +14,7 @@ import (
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatwoot"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
+	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/gofiber/fiber/v3"
 	"github.com/sirupsen/logrus"
@@ -817,6 +818,10 @@ func (h *ChatwootHandler) SyncHistory(c fiber.Ctx) error {
 			Code:    "DEVICE_NOT_FOUND",
 			Message: fmt.Sprintf("Failed to resolve device: %v", err),
 		})
+	}
+
+	if whatsapp.SendOnly(instance) { // WTF: nothing is stored to copy
+		utils.PanicIfNeeded(pkgError.ErrSendOnly)
 	}
 
 	// Resolve the per-device Chatwoot client (legacy/env client when the config

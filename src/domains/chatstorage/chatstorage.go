@@ -1,6 +1,9 @@
 package chatstorage
 
-import "time"
+import (
+	"errors"
+	"time"
+)
 
 // Chat represents a WhatsApp chat/conversation
 type Chat struct {
@@ -164,6 +167,21 @@ type DeviceRecord struct {
 	CreatedAt time.Time `db:"created_at"`
 	UpdatedAt time.Time `db:"updated_at"`
 }
+
+// SendOnlyScope says what else, besides the slot itself, a send-only change may
+// touch (WTF).
+type SendOnlyScope struct {
+	// FormerKeys are storage keys the slot used before: a number that has since
+	// signed out. One that now belongs to another slot is left alone.
+	FormerKeys []string
+	// OthersSlots are the slots of every other account. A number that is linked
+	// to one of them as well is refused with ErrNumberInUse. Empty without
+	// accounts.
+	OthersSlots []string
+}
+
+// ErrNumberInUse refuses a send-only change to a number another account holds.
+var ErrNumberInUse = errors.New("the number is linked to another account")
 
 // DeviceWebhookConfig holds the complete webhook configuration for a device.
 type DeviceWebhookConfig struct {

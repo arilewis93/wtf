@@ -2,15 +2,22 @@ package rest
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatstorage"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatwoot"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/rest/middleware"
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/require"
@@ -116,4 +123,29 @@ func TestSendOnlyIsChangedAndReported(t *testing.T) {
 	status, code, _ = callDevices(t, svc, http.MethodPut, "/devices/other/send-only", `{"send_only":true}`)
 	require.Equal(t, 404, status)
 	require.Equal(t, "NOT_FOUND", code)
+}
+
+// Copying history to Chatwoot reads what is stored: a send-only number is told
+// so, not that a sync of nothing has started.
+func TestChatwootHistorySyncRefusesASendOnlyNumber(t *testing.T) {
+	db, err := sql.Open(sqlite.DriverName, sqlite.FormatChatStorageURI("file:"+filepath.Join(t.TempDir(), "chat.db"), true, true))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	repo := chatstorage.NewStorageRepository(db)
+	require.NoError(t, repo.InitializeSchema())
+	dm := whatsapp.NewDeviceManager(nil, nil, repo)
+	dm.AddDevice(whatsapp.NewDeviceInstance("dev1", nil, repo))
+	chatwoot.InitClientRegistry(repo)
+	t.Cleanup(func() { chatwoot.InitClientRegistry(nil) })
+	app := fiber.New()
+	app.Use(middleware.Recovery())
+	h := &ChatwootHandler{DeviceManager: dm, ChatStorageRepo: repo}
+	app.Post("/chatwoot/sync", h.SyncHistory)
+
+	_, body := doJSON(t, app, http.MethodPost, "/chatwoot/sync", `{"device_id":"dev1"}`)
+	require.Contains(t, body, "CHATWOOT_NOT_CONFIGURED")
+	require.NoError(t, dm.SetSendOnly("dev1", true, domainChatStorage.SendOnlyScope{}))
+	resp, body := doJSON(t, app, http.MethodPost, "/chatwoot/sync", `{"device_id":"dev1"}`)
+	require.Equal(t, http.StatusConflict, resp.StatusCode)
+	require.Contains(t, body, `"SEND_ONLY"`)
 }

@@ -455,14 +455,14 @@ func (r *deviceChatStorage) GetDeviceWebhookConfig(deviceID string) (*domainChat
 }
 
 // WTF: send only. The keys are the caller's; the wrapper adds nothing.
-func (r *deviceChatStorage) SetDeviceSendOnly(deviceID string, on bool, formerKeys ...string) error {
-	return r.base.SetDeviceSendOnly(deviceID, on, formerKeys...)
+func (r *deviceChatStorage) SetDeviceSendOnly(deviceID string, on bool, scope domainChatStorage.SendOnlyScope) error {
+	return r.base.SetDeviceSendOnly(deviceID, on, scope)
 }
 
 func (r *deviceChatStorage) DeviceSendOnly(keys ...string) (on, found bool, err error) {
 	return r.base.DeviceSendOnly(keys...)
 }
 
-func (r *deviceChatStorage) CountDeviceContent(deviceID string, formerKeys ...string) (int64, error) {
-	return r.base.CountDeviceContent(deviceID, formerKeys...)
+func (r *deviceChatStorage) CountDeviceContent(deviceID string, scope domainChatStorage.SendOnlyScope) (int64, error) {
+	return r.base.CountDeviceContent(deviceID, scope)
 }

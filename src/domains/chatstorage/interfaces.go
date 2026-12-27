@@ -157,17 +157,16 @@ type IChatStorageRepository interface {
 	// every other slot linked to the same number. Turning it on also deletes,
 	// in the same transaction, everything stored for the number: messages,
 	// chats, reactions, edits, polls, Chatwoot links and queue, and the text of
-	// finished scheduled sends. Pending scheduled sends stay. formerKeys are
-	// storage keys the slot used before (a number that has since signed out);
-	// one that now belongs to another slot is left alone. Returns
-	// sql.ErrNoRows if the device does not exist.
-	SetDeviceSendOnly(deviceID string, on bool, formerKeys ...string) error
+	// finished scheduled sends. Pending scheduled sends stay. Returns
+	// sql.ErrNoRows if the device does not exist, ErrNumberInUse if the number
+	// is also linked in one of scope.OthersSlots; either way nothing changes.
+	SetDeviceSendOnly(deviceID string, on bool, scope SendOnlyScope) error
 	// WTF: DeviceSendOnly reports whether any device known by one of keys (slot
 	// id, JID or AD JID) is send only. found is false when there is no such device.
 	DeviceSendOnly(keys ...string) (on, found bool, err error)
 	// WTF: CountDeviceContent counts the messages, chats and polls that
-	// SetDeviceSendOnly(deviceID, true, formerKeys...) would delete.
-	CountDeviceContent(deviceID string, formerKeys ...string) (int64, error)
+	// SetDeviceSendOnly(deviceID, true, scope) would delete, or refuses alike.
+	CountDeviceContent(deviceID string, scope SendOnlyScope) (int64, error)
 
 	// Schema operations
 	InitializeSchema() error

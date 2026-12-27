@@ -3,7 +3,6 @@ package whatsapp
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -102,10 +101,8 @@ func handleImageMessage(ctx context.Context, evt *events.Message, client *whatsm
 		return
 	}
 	if img := evt.Message.GetImageMessage(); img != nil {
-		if extracted, err := utils.ExtractMedia(ctx, client, config.PathStorages, img); err != nil {
+		if extracted, err := saveMedia(ctx, client, config.PathStorages, img); err != nil {
 			log.Errorf("Failed to download image: %v", err)
-		} else if SendOnlyFromContext(ctx) { // WTF: made send only while it downloaded
-			_ = os.Remove(extracted.MediaPath)
 		} else {
 			log.Infof("Image downloaded to %s", extracted.MediaPath)
 		}

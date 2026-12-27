@@ -470,7 +470,14 @@ func Setup(s Settings, dm *whatsapp.DeviceManager, inner domainDevice.IDeviceUse
 
 	// Downloads land under <media root>/<device id>/ and are fetched, owner
 	// checked, from /files/<device id>/...
-	usecase.MediaRootHook = files.MediaRoot(rt.MediaRoot, s.PublicURL)
+	mediaRoot := files.MediaRoot(rt.MediaRoot, s.PublicURL)
+	usecase.MediaRootHook = mediaRoot
+	// Files saved as they arrive go to the same place, so retention, unlinking
+	// and turning on send only all clear them.
+	whatsapp.MediaDirHook = func(ctx context.Context) (string, bool) {
+		dir, _, ok := mediaRoot(ctx)
+		return dir, ok
+	}
 	return rt, nil
 }
 
@@ -566,6 +573,7 @@ func (r *Runtime) Close() error {
 	whatsapp.EventHook = nil
 	whatsapp.HistoryCutoffHook = nil
 	usecase.MediaRootHook = nil
+	whatsapp.MediaDirHook = nil
 	if r.OAuth != nil {
 		_ = r.OAuth.Close()
 	}

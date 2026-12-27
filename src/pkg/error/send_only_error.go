@@ -24,4 +24,6 @@ var (
 	ErrSendOnlyConfirmDelete = SendOnlyError{"SEND_ONLY_CONFIRM_DELETE", "Turning on send only deletes the messages, chats and media stored here for this number. Nothing has changed yet. Send confirm_delete: true to go ahead."}
 	// ErrSendOnlyServiceNumber answers making the sign-in number send only, and the reverse.
 	ErrSendOnlyServiceNumber = SendOnlyError{"SEND_ONLY_SERVICE_NUMBER", "The sign-in number can't be send only: it has to receive sign-in messages."}
+	// ErrSendOnlyNumberInUse answers a change to a number that another account has linked as well.
+	ErrSendOnlyNumberInUse = SendOnlyError{"SEND_ONLY_NUMBER_IN_USE", "This number is also linked to another account, so nothing has changed."}
 )

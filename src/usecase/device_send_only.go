@@ -2,7 +2,9 @@ package usecase
 
 import (
 	"context"
+	"errors"
 
+	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 )
@@ -20,9 +22,9 @@ func (s *serviceDevice) SetSendOnly(_ context.Context, deviceID string, change d
 	if change.On && !change.ConfirmDelete {
 		stored := change.MediaStored
 		if repo := inst.GetChatStorage(); repo != nil && !stored {
-			n, err := repo.CountDeviceContent(inst.ID(), change.FormerJIDs...)
+			n, err := repo.CountDeviceContent(inst.ID(), change.Scope)
 			if err != nil {
-				return err
+				return numberInUse(err)
 			}
 			stored = n > 0
 		}
@@ -30,5 +32,12 @@ func (s *serviceDevice) SetSendOnly(_ context.Context, deviceID string, change d
 			return pkgError.ErrSendOnlyConfirmDelete
 		}
 	}
-	return s.manager.SetSendOnly(inst.ID(), change.On, change.FormerJIDs...)
+	return numberInUse(s.manager.SetSendOnly(inst.ID(), change.On, change.Scope))
+}
+
+func numberInUse(err error) error {
+	if errors.Is(err, domainChatStorage.ErrNumberInUse) {
+		return pkgError.ErrSendOnlyNumberInUse
+	}
+	return err
 }

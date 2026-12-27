@@ -3,8 +3,11 @@ package chatstorage
 import (
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
+
+	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 )
 
 // WTF: send-only numbers. A number marked send only keeps nothing that was
@@ -40,8 +43,9 @@ func sendOnlyMigrations() []string {
 }
 
 // sendOnlyKeys is every device_id value the slot's rows can be stored under:
-// its id, its number now, and the former ones no other slot holds.
-func sendOnlyKeys(tx *sql.Tx, deviceID string, formerKeys []string) (keys []string, jid string, err error) {
+// its id, its number now, and the former ones no other slot holds. A number
+// that another account's slot holds too is ErrNumberInUse.
+func sendOnlyKeys(tx *sql.Tx, deviceID string, scope domainChatStorage.SendOnlyScope) (keys []string, jid string, err error) {
 	if strings.TrimSpace(deviceID) == "" {
 		return nil, "", fmt.Errorf("device id is required")
 	}
@@ -49,13 +53,32 @@ func sendOnlyKeys(tx *sql.Tx, deviceID string, formerKeys []string) (keys []stri
 	if err := tx.QueryRow(`SELECT COALESCE(jid, ''), COALESCE(ad_jid, '') FROM devices WHERE device_id = ?`, deviceID).Scan(&jid, &adJID); err != nil {
 		return nil, "", err
 	}
+	if jid != "" && len(scope.OthersSlots) > 0 {
+		rows, err := tx.Query(`SELECT device_id FROM devices WHERE jid = ?`, jid)
+		if err != nil {
+			return nil, "", err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return nil, "", err
+			}
+			if slices.Contains(scope.OthersSlots, id) {
+				return nil, "", domainChatStorage.ErrNumberInUse
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return nil, "", err
+		}
+	}
 	keys = []string{deviceID}
 	for _, k := range []string{jid, adJID} {
-		if k != "" {
+		if k != "" && !slices.Contains(keys, k) {
 			keys = append(keys, k)
 		}
 	}
-	for _, k := range formerKeys {
+	for _, k := range scope.FormerKeys {
 		if k == "" || k == jid || k == adJID {
 			continue
 		}
@@ -70,7 +93,7 @@ func sendOnlyKeys(tx *sql.Tx, deviceID string, formerKeys []string) (keys []stri
 	return keys, jid, nil
 }
 
-func (r *SQLiteRepository) SetDeviceSendOnly(deviceID string, on bool, formerKeys ...string) error {
+func (r *SQLiteRepository) SetDeviceSendOnly(deviceID string, on bool, scope domainChatStorage.SendOnlyScope) error {
 	tx, err := r.db.Begin()
 	if err != nil {
 		return err
@@ -89,7 +112,7 @@ func (r *SQLiteRepository) SetDeviceSendOnly(deviceID string, on bool, formerKey
 	} else if n == 0 {
 		return sql.ErrNoRows
 	}
-	keys, jid, err := sendOnlyKeys(tx, deviceID, formerKeys)
+	keys, jid, err := sendOnlyKeys(tx, deviceID, scope)
 	if err != nil {
 		return err
 	}
@@ -133,13 +156,13 @@ func (r *SQLiteRepository) DeviceSendOnly(keys ...string) (on, found bool, err e
 	return sendOnly > 0, total > 0, err
 }
 
-func (r *SQLiteRepository) CountDeviceContent(deviceID string, formerKeys ...string) (int64, error) {
+func (r *SQLiteRepository) CountDeviceContent(deviceID string, scope domainChatStorage.SendOnlyScope) (int64, error) {
 	tx, err := r.db.Begin()
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
-	keys, _, err := sendOnlyKeys(tx, deviceID, formerKeys)
+	keys, _, err := sendOnlyKeys(tx, deviceID, scope)
 	if err != nil {
 		return 0, err
 	}

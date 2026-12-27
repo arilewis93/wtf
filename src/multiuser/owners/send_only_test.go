@@ -67,7 +67,7 @@ func (x *sendOnlyBench) keep(t *testing.T, deviceID, jid string) {
 
 func (x *sendOnlyBench) stored(t *testing.T, id string) int64 {
 	t.Helper()
-	n, err := x.repo.CountDeviceContent(id)
+	n, err := x.repo.CountDeviceContent(id, domainChatStorage.SendOnlyScope{})
 	require.NoError(t, err)
 	return n
 }
@@ -132,7 +132,7 @@ func TestSendOnlyClearsASignedOutNumbersMessages(t *testing.T) {
 
 	require.ErrorIs(t, x.svc.SetSendOnly(x.a, "d_a1", domainDevice.SendOnlyChange{On: true}), pkgError.ErrSendOnlyConfirmDelete)
 	require.NoError(t, x.svc.SetSendOnly(x.a, "d_a1", domainDevice.SendOnlyChange{On: true, ConfirmDelete: true}))
-	n, err := x.repo.CountDeviceContent("d_a1", aliceJID)
+	n, err := x.repo.CountDeviceContent("d_a1", domainChatStorage.SendOnlyScope{FormerKeys: []string{aliceJID}})
 	require.NoError(t, err)
 	require.Zero(t, n)
 }
@@ -201,4 +201,65 @@ func TestANumberThatCannotBeMadeSendOnlyIsNotAdded(t *testing.T) {
 	ids, err := st.DevicesOf(context.Background(), u.ID)
 	require.NoError(t, err)
 	require.Empty(t, ids)
+}
+
+// The QR code on screen is a file in the number's media folder too. It is not
+// a message: ticking the box must neither ask about deleting nor remove it.
+func TestSendOnlyLeavesTheQRCodeOnScreen(t *testing.T) {
+	x := newSendOnlyBench(t)
+	qr := filepath.Join(x.media, "d_a1", "qrcode", "scan-qr-1.png")
+	require.NoError(t, os.MkdirAll(filepath.Dir(qr), 0o755))
+	require.NoError(t, os.WriteFile(qr, []byte("x"), 0o600))
+	require.NoError(t, x.svc.SetSendOnly(x.a, "d_a1", domainDevice.SendOnlyChange{On: true}))
+	require.True(t, x.isOn(t, x.a, "d_a1"))
+	require.FileExists(t, qr)
+
+	x.keep(t, "d_a1", aliceJID)
+	require.NoError(t, x.svc.SetSendOnly(x.a, "d_a1", domainDevice.SendOnlyChange{On: true, ConfirmDelete: true}))
+	require.NoDirExists(t, filepath.Join(x.media, "d_a1", "chat"))
+	require.FileExists(t, qr)
+}
+
+// A phone number can pass from one account to another. Once Bob has had
+// Alice's old number, what is stored under it may be Bob's, signed out or not.
+func TestSendOnlyNeverClearsANumberAnotherUserHasHad(t *testing.T) {
+	x := newSendOnlyBench(t)
+	ctx := context.Background()
+	for _, id := range []string{"d_a1", "d_b1"} {
+		require.NoError(t, x.st.MarkSignedOut(ctx, id, "27820000001", ""))
+		x.m.AddDevice(whatsapp.NewDeviceInstance(id, nil, x.repo)) // saves it with no number
+	}
+	x.keep(t, "d_b1", aliceJID)
+	// Not asked either: the question would tell Alice that Bob has messages.
+	require.NoError(t, x.svc.SetSendOnly(x.a, "d_a1", domainDevice.SendOnlyChange{On: true}))
+	require.NoError(t, x.svc.SetSendOnly(x.a, "d_a1", domainDevice.SendOnlyChange{On: true, ConfirmDelete: true}))
+	n, err := x.repo.CountDeviceContent("d_b1", domainChatStorage.SendOnlyScope{FormerKeys: []string{aliceJID}})
+	require.NoError(t, err)
+	require.NotZero(t, n)
+	require.FileExists(t, filepath.Join(x.media, "d_b1", "chat", "a.jpg"))
+}
+
+// For the moment before a duplicate link is refused, two users' slots hold one
+// number. Neither may clear the other's messages or flip the other's setting.
+func TestSendOnlyIsRefusedWhileTheNumberIsAlsoAnotherUsers(t *testing.T) {
+	x := newSendOnlyBench(t)
+	full, err := types.ParseJID(aliceJID)
+	require.NoError(t, err)
+	x.m.AddDevice(whatsapp.NewDeviceInstance("d_b1", &whatsmeow.Client{Store: &waStore.Device{ID: &full}}, x.repo))
+	x.keep(t, "d_a1", aliceJID)
+
+	for _, ch := range []domainDevice.SendOnlyChange{{On: true}, {On: true, ConfirmDelete: true}, {}} {
+		require.ErrorIs(t, x.svc.SetSendOnly(x.b, "d_b1", ch), pkgError.ErrSendOnlyNumberInUse)
+	}
+	require.False(t, x.isOn(t, x.a, "d_a1"))
+	require.NotZero(t, x.stored(t, "d_a1"))
+	rec, err := x.repo.GetDeviceRecord("d_b1")
+	require.NoError(t, err)
+	require.False(t, rec.SendOnly, "a refused change is not half made")
+
+	// The same number twice in one account is one setting.
+	x.m.AddDevice(whatsapp.NewDeviceInstance("d_a2", &whatsmeow.Client{Store: &waStore.Device{ID: &full}}, x.repo))
+	x.m.AddDevice(whatsapp.NewDeviceInstance("d_b1", nil, x.repo))
+	require.NoError(t, x.svc.SetSendOnly(x.a, "d_a2", domainDevice.SendOnlyChange{On: true, ConfirmDelete: true}))
+	require.True(t, x.isOn(t, x.a, "d_a1"))
 }

@@ -99,7 +99,7 @@ func TestReadsRefuseASendOnlyNumber(t *testing.T) {
 	for name, read := range reads {
 		require.NotErrorIs(t, orPanic(read), pkgError.ErrSendOnly, "%s: a normal number must not be refused", name)
 	}
-	require.NoError(t, m.SetSendOnly("d_1", true))
+	require.NoError(t, m.SetSendOnly("d_1", true, domainChatStorage.SendOnlyScope{}))
 	for name, read := range reads {
 		require.ErrorIs(t, orPanic(read), pkgError.ErrSendOnly, name)
 	}
@@ -111,7 +111,7 @@ func TestReadsRefuseASendOnlyNumber(t *testing.T) {
 // local copy of an edit. A send-only number has none of them, and still sends.
 func TestSendingWithoutStorageDegradesQuietly(t *testing.T) {
 	repo, m, ctx := sendOnlyFixture(t)
-	require.NoError(t, m.SetSendOnly("d_1", true))
+	require.NoError(t, m.SetSendOnly("d_1", true, domainChatStorage.SendOnlyScope{}))
 	half := filepath.Join(t.TempDir(), "late.jpg")
 	require.NoError(t, os.WriteFile(half, []byte("x"), 0600))
 	require.ErrorIs(t, dropIfSendOnly(ctx, half), pkgError.ErrSendOnly)
@@ -128,7 +128,7 @@ func TestSendingWithoutStorageDegradesQuietly(t *testing.T) {
 	msg := serviceMessage{chatStorageRepo: repo}
 	require.NoError(t, msg.updateStoredMessage(ctx, whatsapp.ClientFromContext(ctx), "m1", to, "edited", "e1", time.Now()))
 	require.NoError(t, msg.deleteStoredMessage(ctx, whatsapp.ClientFromContext(ctx), "m1", sendOnlyFriend))
-	n, err := repo.CountDeviceContent("d_1")
+	n, err := repo.CountDeviceContent("d_1", domainChatStorage.SendOnlyScope{})
 	require.NoError(t, err)
 	require.Zero(t, n)
 }

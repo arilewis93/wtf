@@ -11,8 +11,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +30,7 @@ import (
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
 	"go.mau.fi/whatsmeow/proto/waWeb"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -220,7 +223,7 @@ var kinds = []string{"text", "image", "reaction", "edit", "poll", "history"}
 func TestSendOnlyNumberKeepsNothingWhileItsNeighbourKeepsAll(t *testing.T) {
 	b := newBench(t)
 	quiet, normal := b.device(t, "d_quiet", "27820000001"), b.device(t, "d_normal", "27820000002")
-	require.NoError(t, b.repo.SetDeviceSendOnly("d_quiet", true))
+	require.NoError(t, b.repo.SetDeviceSendOnly("d_quiet", true, domainChatStorage.SendOnlyScope{}))
 
 	evts := everyKind()
 	for _, k := range kinds {
@@ -251,7 +254,7 @@ func TestSendOnlyNumberKeepsNothingWhileItsNeighbourKeepsAll(t *testing.T) {
 func TestStorageKeepsNothingForASendOnlyNumberWhoeverWrites(t *testing.T) {
 	b := newBench(t)
 	inst := b.device(t, "d_quiet", "27820000001")
-	require.NoError(t, b.repo.SetDeviceSendOnly("d_quiet", true))
+	require.NoError(t, b.repo.SetDeviceSendOnly("d_quiet", true, domainChatStorage.SendOnlyScope{}))
 	ctx := whatsapp.ContextWithDevice(context.Background(), inst)
 	jid, chat := inst.JID(), friend.String()
 	now := time.Now()
@@ -295,10 +298,10 @@ func TestStorageKeepsNothingForASendOnlyNumberWhoeverWrites(t *testing.T) {
 func TestTurningSendOnlyOffStartsStoringAgain(t *testing.T) {
 	b := newBench(t)
 	inst := b.device(t, "d_1", "27820000001")
-	require.NoError(t, b.repo.SetDeviceSendOnly("d_1", true))
+	require.NoError(t, b.repo.SetDeviceSendOnly("d_1", true, domainChatStorage.SendOnlyScope{}))
 	whatsapp.HandleEvent(context.Background(), inst, incoming("m1", textMessage()))
 	require.Empty(t, b.contentRows(t, inst))
-	require.NoError(t, b.repo.SetDeviceSendOnly("d_1", false))
+	require.NoError(t, b.repo.SetDeviceSendOnly("d_1", false, domainChatStorage.SendOnlyScope{}))
 	whatsapp.HandleEvent(context.Background(), inst, incoming("m2", textMessage()))
 	require.Equal(t, 1, b.contentRows(t, inst)["messages"])
 }
@@ -309,7 +312,7 @@ func TestSendOnlyHoldsBeforeTheNumberIsSaved(t *testing.T) {
 	b := newBench(t)
 	inst := b.device(t, "d_1", "27820000001")
 	require.NoError(t, b.repo.SaveDeviceRecord(&domainChatStorage.DeviceRecord{DeviceID: "d_1"}))
-	require.NoError(t, b.repo.SetDeviceSendOnly("d_1", true))
+	require.NoError(t, b.repo.SetDeviceSendOnly("d_1", true, domainChatStorage.SendOnlyScope{}))
 	whatsapp.HandleEvent(context.Background(), inst, historySync())
 	whatsapp.HandleEvent(context.Background(), inst, incoming("m1", textMessage()))
 	require.Empty(t, b.contentRows(t, inst))
@@ -321,7 +324,7 @@ func TestSendOnlyHoldsBeforeTheNumberIsSaved(t *testing.T) {
 func TestSendOnlyHoldsForEventsAfterTheSlotIsGone(t *testing.T) {
 	b := newBench(t)
 	inst := b.device(t, "d_1", "27820000001")
-	require.NoError(t, b.repo.SetDeviceSendOnly("d_1", true))
+	require.NoError(t, b.repo.SetDeviceSendOnly("d_1", true, domainChatStorage.SendOnlyScope{}))
 	whatsapp.HandleEvent(context.Background(), inst, incoming("m1", textMessage()))
 	require.NoError(t, b.repo.DeleteDeviceRecord("d_1"))
 	whatsapp.HandleEvent(context.Background(), inst, incoming("m2", textMessage()))
@@ -344,7 +347,7 @@ func TestUnreadableSettingStoresNothing(t *testing.T) {
 func TestSendOnlySurvivesReconnectAndSignOut(t *testing.T) {
 	b := newBench(t)
 	inst := b.device(t, "d_1", "27820000001")
-	require.NoError(t, b.repo.SetDeviceSendOnly("d_1", true))
+	require.NoError(t, b.repo.SetDeviceSendOnly("d_1", true, domainChatStorage.SendOnlyScope{}))
 	for _, jid := range []string{"", inst.JID()} {
 		require.NoError(t, b.repo.SaveDeviceRecord(&domainChatStorage.DeviceRecord{DeviceID: "d_1", JID: jid}))
 		rec, err := b.repo.GetDeviceRecord("d_1")
@@ -369,7 +372,7 @@ func TestFlippingSendOnlyWhileMessagesArriveLeavesNone(t *testing.T) {
 		}()
 	}
 	time.Sleep(20 * time.Millisecond)
-	err := b.repo.SetDeviceSendOnly("d_1", true)
+	err := b.repo.SetDeviceSendOnly("d_1", true, domainChatStorage.SendOnlyScope{})
 	wg.Wait()
 	require.NoError(t, err)
 	require.Empty(t, b.contentRows(t, inst))
@@ -446,12 +449,12 @@ func TestTurningSendOnlyOnClearsOnlyThatNumber(t *testing.T) {
 	// Webhook copies of these events carry on in the background; wait them out.
 	require.Eventually(t, func() bool { return b.hookCalls(mine.JID()) >= 5 && b.hookCalls(other.JID()) >= 5 }, 10*time.Second, 20*time.Millisecond)
 	before := b.contentRows(t, other)
-	n, err := b.repo.CountDeviceContent("d_mine")
+	n, err := b.repo.CountDeviceContent("d_mine", domainChatStorage.SendOnlyScope{})
 	require.NoError(t, err)
 	require.NotZero(t, n)
 	require.Len(t, b.files(t), 2)
 
-	require.NoError(t, m.SetSendOnly("d_mine", true))
+	require.NoError(t, m.SetSendOnly("d_mine", true, domainChatStorage.SendOnlyScope{}))
 
 	require.Empty(t, b.contentRows(t, mine))
 	require.Equal(t, before, b.contentRows(t, other))
@@ -485,16 +488,189 @@ func TestTurningSendOnlyOnClearsTheNumberTheSlotHadBefore(t *testing.T) {
 	require.NoError(t, b.repo.SaveDeviceRecord(&domainChatStorage.DeviceRecord{DeviceID: "d_old"})) // signed out
 
 	taken := b.device(t, "d_new", "27820000001")
-	require.NoError(t, m.SetSendOnly("d_old", true, old.JID()))
+	whatsapp.HandleEvent(context.Background(), taken, historySync())
+	former := domainChatStorage.SendOnlyScope{FormerKeys: []string{old.JID()}}
+	require.NoError(t, m.SetSendOnly("d_old", true, former))
 	require.NotEmpty(t, b.contentRows(t, taken), "the number belongs to another slot now")
+	require.Len(t, b.files(t), 1, "and so does its history file")
 
 	require.NoError(t, b.repo.DeleteDeviceRecord("d_new"))
-	require.NoError(t, m.SetSendOnly("d_old", true, old.JID()))
+	require.NoError(t, m.SetSendOnly("d_old", true, former))
 	require.Empty(t, b.contentRows(t, old))
+	require.Empty(t, b.files(t))
 }
 
 func TestSendOnlyForAnUnknownSlotIsAnError(t *testing.T) {
 	b := newBench(t)
-	require.ErrorIs(t, b.repo.SetDeviceSendOnly("nope", true), sql.ErrNoRows)
-	require.Error(t, whatsapp.NewDeviceManager(nil, nil, b.repo).SetSendOnly("nope", true))
+	require.ErrorIs(t, b.repo.SetDeviceSendOnly("nope", true, domainChatStorage.SendOnlyScope{}), sql.ErrNoRows)
+	require.Error(t, whatsapp.NewDeviceManager(nil, nil, b.repo).SetSendOnly("nope", true, domainChatStorage.SendOnlyScope{}))
+}
+
+// everyMedia is one message per kind of file WhatsApp carries.
+func everyMedia() map[string]*waE2E.Message {
+	image := &waE2E.ImageMessage{Mimetype: proto.String("image/jpeg")}
+	return map[string]*waE2E.Message{
+		"image": {ImageMessage: image}, "audio": {AudioMessage: &waE2E.AudioMessage{}}, "document": {DocumentMessage: &waE2E.DocumentMessage{}},
+		"sticker": {StickerMessage: &waE2E.StickerMessage{}}, "video": {VideoMessage: &waE2E.VideoMessage{}}, "ptv": {PtvMessage: &waE2E.VideoMessage{}},
+		"header image":    {InteractiveMessage: &waE2E.InteractiveMessage{Header: &waE2E.InteractiveMessage_Header{Media: &waE2E.InteractiveMessage_Header_ImageMessage{ImageMessage: image}}}},
+		"header video":    {InteractiveMessage: &waE2E.InteractiveMessage{Header: &waE2E.InteractiveMessage_Header{Media: &waE2E.InteractiveMessage_Header_VideoMessage{VideoMessage: &waE2E.VideoMessage{}}}}},
+		"header document": {InteractiveMessage: &waE2E.InteractiveMessage{Header: &waE2E.InteractiveMessage_Header{Media: &waE2E.InteractiveMessage_Header_DocumentMessage{DocumentMessage: &waE2E.DocumentMessage{}}}}},
+	}
+}
+
+// A file still downloading when its number is made send only is removed when
+// it lands, whichever step was downloading it.
+func TestMediaLandingAfterTheSwitchIsRemoved(t *testing.T) {
+	b := newBench(t)
+	inst := b.device(t, "d_1", "27820000001")
+	oldMedia := config.PathMedia
+	config.PathMedia = filepath.Join(b.storage, "media")
+	t.Cleanup(func() { config.PathMedia = oldMedia })
+	flip := false
+	var landed atomic.Int32
+	whatsapp.SwapMediaDownload(t, func(dir string) (string, error) {
+		path := filepath.Join(dir, fmt.Sprintf("f%d.bin", landed.Load()))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return "", err
+		}
+		if flip {
+			if err := b.repo.SetDeviceSendOnly("d_1", true, domainChatStorage.SendOnlyScope{}); err != nil {
+				return "", err
+			}
+		}
+		err := os.WriteFile(path, []byte("x"), 0o600)
+		landed.Add(1)
+		return path, err
+	})
+	for name, msg := range everyMedia() {
+		for _, flip = range []bool{false, true} {
+			require.NoError(t, b.repo.SetDeviceSendOnly("d_1", false, domainChatStorage.SendOnlyScope{}))
+			calls, before := b.hookCalls(inst.JID()), landed.Load()
+			whatsapp.ForwardMessage(whatsapp.ContextWithDevice(context.Background(), inst), inst, incoming("m1", msg))
+			require.Greater(t, landed.Load(), before, "%s was not downloaded", name)
+			if flip {
+				require.Empty(t, b.files(t), name)
+				require.Equal(t, calls, b.hookCalls(inst.JID()), name)
+			} else {
+				require.Len(t, b.files(t), 1, name)
+				require.Equal(t, calls+1, b.hookCalls(inst.JID()), name)
+			}
+			require.NoError(t, os.RemoveAll(config.PathMedia))
+		}
+	}
+}
+
+// With accounts, a file that is saved as it arrives goes in its number's own
+// folder, which is what turning send only on (and unlinking) clears. Without
+// them nothing moves.
+func TestArrivingMediaIsKeptInItsNumbersFolder(t *testing.T) {
+	b := newBench(t)
+	inst := b.device(t, "d_1", "27820000001")
+	oldMedia := config.PathMedia
+	config.PathMedia = filepath.Join(b.storage, "media")
+	t.Cleanup(func() { config.PathMedia, whatsapp.MediaDirHook = oldMedia, nil })
+	var mu sync.Mutex
+	var dirs []string
+	whatsapp.SwapMediaDownload(t, func(dir string) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		dirs = append(dirs, dir)
+		return filepath.Join(dir, "f"), nil
+	})
+	arrive := func() []string {
+		mu.Lock()
+		dirs = nil
+		mu.Unlock()
+		calls := b.hookCalls(inst.JID())
+		whatsapp.HandleEvent(context.Background(), inst, incoming("m1", everyMedia()["image"]))
+		require.Eventually(t, func() bool { return b.hookCalls(inst.JID()) > calls }, 10*time.Second, 10*time.Millisecond)
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(dirs)
+	}
+	require.ElementsMatch(t, []string{config.PathStorages, config.PathMedia}, arrive())
+	own := filepath.Join(config.PathMedia, "d_1")
+	whatsapp.MediaDirHook = func(ctx context.Context) (string, bool) {
+		in, ok := whatsapp.DeviceFromContext(ctx)
+		return filepath.Join(config.PathMedia, in.ID()), ok
+	}
+	require.Equal(t, []string{own, own}, arrive())
+	require.DirExists(t, own)
+}
+
+// The live database is at migration 49, with numbers and messages in it.
+func TestAFilledDatabaseFromBeforeSendOnlyUpgradesIntact(t *testing.T) {
+	db, err := sql.Open(sqlite.DriverName, sqlite.FormatChatStorageURI("file:"+filepath.Join(t.TempDir(), "chat.db"), true, true))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	b := &bench{db: db, repo: chatstorage.NewStorageRepository(db)}
+	require.NoError(t, b.repo.InitializeSchema())
+	// Put it back to 49: that release had neither the column nor the triggers.
+	names, err := db.Query(`SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'send_only_%'`)
+	require.NoError(t, err)
+	var triggers []string
+	for names.Next() {
+		var n string
+		require.NoError(t, names.Scan(&n))
+		triggers = append(triggers, n)
+	}
+	require.NoError(t, names.Close())
+	require.Len(t, triggers, 8)
+	for _, n := range triggers {
+		_, err = db.Exec("DROP TRIGGER " + n)
+		require.NoError(t, err)
+	}
+	for _, q := range []string{"ALTER TABLE devices DROP COLUMN send_only", "DELETE FROM schema_info WHERE version > 49"} {
+		_, err = db.Exec(q)
+		require.NoError(t, err)
+	}
+	insts := []*whatsapp.DeviceInstance{}
+	for i := 1; i <= 3; i++ {
+		id, jid := fmt.Sprintf("d_%d", i), types.NewADJID(fmt.Sprintf("2782000000%d", i), 0, 7)
+		inst := whatsapp.NewDeviceInstance(id, &whatsmeow.Client{Store: &store.Device{ID: &jid}}, b.repo)
+		insts = append(insts, inst)
+		require.NoError(t, b.repo.SaveDeviceRecord(&domainChatStorage.DeviceRecord{DeviceID: id, JID: inst.JID(), ADJID: inst.ADJID()}))
+		ctx := whatsapp.ContextWithDevice(context.Background(), inst)
+		require.NoError(t, b.repo.CreateMessage(ctx, incoming("m1", textMessage())))
+		require.NoError(t, b.repo.CreateReaction(ctx, everyKind()["reaction"].(*events.Message)))
+		b.schedule(t, id+"-done", id, "completed")
+	}
+	dump := func() string {
+		var out strings.Builder
+		for _, table := range append([]string{"devices", "scheduled_sends"}, contentTables...) {
+			rows, err := db.Query("SELECT * FROM " + table + " ORDER BY 1, 2, 3")
+			require.NoError(t, err)
+			cols, err := rows.Columns()
+			require.NoError(t, err)
+			for rows.Next() {
+				vals, ptrs := make([]any, len(cols)), make([]any, len(cols))
+				for i := range vals {
+					ptrs[i] = &vals[i]
+				}
+				require.NoError(t, rows.Scan(ptrs...))
+				for i, c := range cols {
+					if c != "send_only" {
+						fmt.Fprintf(&out, "%s.%s=%v\n", table, c, vals[i])
+					}
+				}
+			}
+			require.NoError(t, rows.Close())
+		}
+		return out.String()
+	}
+	before := dump()
+	require.Contains(t, before, secretText)
+
+	require.NoError(t, b.repo.InitializeSchema())
+	require.NoError(t, b.repo.InitializeSchema(), "and a restart after it")
+
+	require.Equal(t, before, dump())
+	for _, inst := range insts {
+		rec, err := b.repo.GetDeviceRecord(inst.ID())
+		require.NoError(t, err)
+		require.False(t, rec.SendOnly)
+		require.False(t, whatsapp.SendOnly(inst))
+		require.NoError(t, b.repo.CreateMessage(whatsapp.ContextWithDevice(context.Background(), inst), incoming("m2", textMessage())))
+		require.Equal(t, 2, b.contentRows(t, inst)["messages"], "still stores")
+	}
 }

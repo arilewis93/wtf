@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/auth"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/media"
@@ -41,9 +42,16 @@ func (s *ScopedDevices) SetSendOnly(ctx context.Context, id string, change domai
 			return err
 		}
 	}
-	change.FormerJIDs = nil
-	if sl.LastPhone != "" {
-		change.FormerJIDs = []string{types.NewJID(sl.LastPhone, types.DefaultUserServer).String()}
+	u, _ := auth.UserFrom(ctx)
+	others, had, err := s.st.OthersSlots(ctx, u.ID, sl.LastPhone)
+	if err != nil {
+		return err
+	}
+	change.Scope = domainChatStorage.SendOnlyScope{OthersSlots: others}
+	// What is stored under a number somebody else has had as well may be theirs:
+	// it is left for them, or for retention, to clear.
+	if sl.LastPhone != "" && !had {
+		change.Scope.FormerKeys = []string{types.NewJID(sl.LastPhone, types.DefaultUserServer).String()}
 	}
 	if err := s.inner.SetSendOnly(ctx, id, change); err != nil {
 		return err
@@ -52,11 +60,10 @@ func (s *ScopedDevices) SetSendOnly(ctx context.Context, id string, change domai
 	if change.On {
 		action = "send_only_on"
 	}
-	u, _ := auth.UserFrom(ctx)
 	_ = s.st.Audit(ctx, store.AuditEvent{UserID: u.ID, ActorID: actorID(ctx), Action: action, DeviceID: id})
 	if change.On {
 		// After the setting, so a download that finishes now removes its own file.
-		if err := media.RemoveDevice(s.MediaRoot, id); err != nil {
+		if err := media.ClearMessages(s.MediaRoot, id); err != nil {
 			return fmt.Errorf("send only is on, but its media could not all be deleted: %w", err)
 		}
 	}
@@ -94,5 +101,10 @@ func (s *ScopedDevices) hasMedia(id string) (bool, error) {
 	if os.IsNotExist(err) {
 		return false, nil
 	}
-	return len(entries) > 0, err
+	for _, e := range entries {
+		if e.Name() != media.QRCodeDir { // the code on screen is not a message
+			return true, err
+		}
+	}
+	return false, err
 }

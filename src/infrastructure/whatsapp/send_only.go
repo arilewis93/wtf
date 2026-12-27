@@ -10,7 +10,10 @@ import (
 	"strings"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
+	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/sirupsen/logrus"
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 )
@@ -62,10 +65,40 @@ func linkEvent(evt any) bool {
 	return false
 }
 
+// MediaDirHook, when set (multi-user mode only), is the folder a number's
+// arriving files are saved in.
+var MediaDirHook func(ctx context.Context) (dir string, ok bool)
+
+// downloadMedia fetches a file from WhatsApp; tests replace it.
+var downloadMedia = utils.ExtractMedia
+
+// saveMedia is where every arriving file is downloaded: into fallback, or its
+// number's own folder when there is one. A file whose number was made send only
+// while it downloaded is removed again: the switch had already cleared the rest.
+func saveMedia(ctx context.Context, client *whatsmeow.Client, fallback string, file whatsmeow.DownloadableMessage) (utils.ExtractedMedia, error) {
+	dir := fallback
+	if MediaDirHook != nil {
+		if own, ok := MediaDirHook(ctx); ok && own != "" {
+			if err := os.MkdirAll(own, 0o755); err != nil {
+				return utils.ExtractedMedia{}, err
+			}
+			dir = own
+		}
+	}
+	extracted, err := downloadMedia(ctx, client, dir, file)
+	if err == nil && SendOnlyFromContext(ctx) {
+		_ = os.Remove(extracted.MediaPath)
+		return utils.ExtractedMedia{}, errMadeSendOnly
+	}
+	return extracted, err
+}
+
+var errMadeSendOnly = errors.New("the number was made send only")
+
 // SetSendOnly turns send only on or off for a slot. On also deletes what is
 // stored for the number, history dumps included; asking again when it is
-// already on clears again. formerKeys: see SetDeviceSendOnly.
-func (m *DeviceManager) SetSendOnly(deviceID string, on bool, formerKeys ...string) error {
+// already on clears again. scope: see SetDeviceSendOnly.
+func (m *DeviceManager) SetSendOnly(deviceID string, on bool, scope domainChatStorage.SendOnlyScope) error {
 	inst, ok := m.GetDevice(deviceID)
 	if !ok || m.storage == nil {
 		return fmt.Errorf("device %s not found", deviceID)
@@ -76,14 +109,23 @@ func (m *DeviceManager) SetSendOnly(deviceID string, on bool, formerKeys ...stri
 	if inst.JID() != "" {
 		m.persistInstanceRecord(inst)
 	}
-	if err := m.storage.SetDeviceSendOnly(inst.ID(), on, formerKeys...); err != nil {
+	if err := m.storage.SetDeviceSendOnly(inst.ID(), on, scope); err != nil {
 		return err
 	}
 	inst.sendOnly.Store(on)
 	if !on {
 		return nil
 	}
-	return removeHistoryDumps(append([]string{inst.JID(), inst.ADJID()}, formerKeys...))
+	jids := []string{inst.JID(), inst.ADJID()}
+	for _, k := range scope.FormerKeys {
+		// Another slot's number now: its files stay, as its rows did.
+		if _, taken, err := m.storage.DeviceSendOnly(k); err != nil {
+			return err
+		} else if !taken {
+			jids = append(jids, k)
+		}
+	}
+	return removeHistoryDumps(jids)
 }
 
 // removeHistoryDumps deletes the history files written for the numbers in

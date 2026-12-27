@@ -13,9 +13,9 @@ type SendOnlyChange struct {
 	// stored for the number. Without it, a number with something stored is
 	// left as it was and the call answers ErrSendOnlyConfirmDelete.
 	ConfirmDelete bool
-	// FormerJIDs and MediaStored are for the multi-user layer, which knows the
-	// number a signed-out slot had and where its media is. Not for callers.
-	FormerJIDs  []string
+	// Scope and MediaStored are for the multi-user layer, which knows whose
+	// each number is, was, and where its media is. Not for callers.
+	Scope       chatstorage.SendOnlyScope
 	MediaStored bool
 }
 

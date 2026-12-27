@@ -20,7 +20,9 @@ func TestAFailedLookupIsNotNotOnWhatsApp(t *testing.T) {
 	config.WhatsappAccountValidation = true
 	const jid = "27825550199@s.whatsapp.net"
 	answer := func(on []types.IsOnWhatsAppResponse, err error) {
-		askIsOnWhatsApp = func(*whatsmeow.Client, context.Context, []string) ([]types.IsOnWhatsAppResponse, error) { return on, err }
+		askIsOnWhatsApp = func(*whatsmeow.Client, context.Context, []string) ([]types.IsOnWhatsAppResponse, error) {
+			return on, err
+		}
 	}
 
 	answer(nil, errors.New("timed out"))

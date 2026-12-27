@@ -2,6 +2,7 @@ package utils
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"image"
 	"image/color"
@@ -200,6 +201,12 @@ func GetMetaDataFromURL(urlStr string) (meta Metadata, err error) {
 		client = OutboundClient(15 * time.Second)
 	}
 
+	return fetchMetadata(context.Background(), client, urlStr, 3)
+}
+
+// fetchMetadata reads the page at urlStr, and its picture, for a link preview.
+// It asks up to maxRetries times and gives up when ctx ends (WTF: split out).
+func fetchMetadata(ctx context.Context, client *http.Client, urlStr string, maxRetries int) (meta Metadata, err error) {
 	// Parse the base URL for resolving relative URLs later
 	baseURL, err := url.Parse(urlStr)
 	if err != nil {
@@ -207,14 +214,13 @@ func GetMetaDataFromURL(urlStr string) (meta Metadata, err error) {
 	}
 
 	// Send an HTTP GET request with browser-like headers and retry on transient blocks
-	const maxRetries = 3
 	var response *http.Response
 	for attempt := range maxRetries {
 		req, err := newBrowserRequest(http.MethodGet, urlStr)
 		if err != nil {
 			return meta, err
 		}
-		response, err = client.Do(req)
+		response, err = client.Do(req.WithContext(ctx))
 		if err != nil {
 			return meta, err
 		}
@@ -291,7 +297,7 @@ func GetMetaDataFromURL(urlStr string) (meta Metadata, err error) {
 			logrus.Warnf("Failed to create image request: %v", err)
 		} else {
 			imgReq.Header.Set("Accept", "image/avif,image/webp,image/png,image/jpeg,*/*;q=0.8")
-			imgResponse, err := client.Do(imgReq)
+			imgResponse, err := client.Do(imgReq.WithContext(ctx))
 			if err != nil {
 				logrus.Warnf("Failed to download image: %v", err)
 			} else {
@@ -320,8 +326,7 @@ func GetMetaDataFromURL(urlStr string) (meta Metadata, err error) {
 							logrus.Warnf("Downloaded image exceeds max size: %d > %d", len(imageData), maxImageSize)
 						} else {
 							// Validate image by decoding it
-							imageReader := bytes.NewReader(imageData)
-							img, _, err := image.Decode(imageReader)
+							img, err := decodePreviewImage(imageData)
 							if err != nil {
 								logrus.Warnf("Failed to decode image: %v", err)
 							} else {
@@ -345,6 +350,22 @@ func GetMetaDataFromURL(urlStr string) (meta Metadata, err error) {
 	}
 
 	return meta, nil
+}
+
+// previewImageMaxPixels bounds what a preview picture may unpack to: a file of a
+// few bytes can claim any size, and decoding reserves the memory for it.
+const previewImageMaxPixels = 25_000_000
+
+func decodePreviewImage(data []byte) (image.Image, error) {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	if int64(cfg.Width)*int64(cfg.Height) > previewImageMaxPixels {
+		return nil, fmt.Errorf("image is too large to open: %dx%d", cfg.Width, cfg.Height)
+	}
+	img, _, err := image.Decode(bytes.NewReader(data))
+	return img, err
 }
 
 // ContainsMention is checking if message contains mention, then return only mention without @

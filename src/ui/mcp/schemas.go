@@ -23,6 +23,7 @@ const sendSchema = `{
     "video_url": {"type": "string", "description": "type=video: URL of the video (mp4/mkv/avi, fetched server-side)"},
     "gif_playback": {"type": "boolean", "description": "type=video: play as looping GIF (default false)"},
     "allow_reshare": {"type": "boolean", "description": "text/image/video: let viewers reshare the status; requires phone status@broadcast (default false)"},
+    "link_preview": {"type": "boolean", "description": "type=text: add a preview card for the first link in the message; the text is not changed, and it is sent without a card if none can be fetched quickly (default false)"},
     "audio_url": {"type": "string", "description": "type=audio: URL of the audio file (fetched server-side)"},
     "ptt": {"type": "boolean", "description": "type=audio: send as voice note (requires ffmpeg server-side, default false)"},
     "file_url": {"type": "string", "description": "type=document: URL of the file; MIME type and filename derived server-side"},

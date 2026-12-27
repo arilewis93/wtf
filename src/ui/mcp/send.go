@@ -65,6 +65,7 @@ func (s *SendHandler) handleSend(ctx context.Context, request mcpg.CallToolReque
 			ReplyMessageID: &replyID,
 			Mentions:       request.GetStringSlice("mentions", nil),
 			AllowReshare:   request.GetBool("allow_reshare", false),
+			LinkPreview:    request.GetBool("link_preview", false), // WTF
 		})
 	case "image":
 		imageURL := request.GetString("image_url", "")

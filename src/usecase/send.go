@@ -337,7 +337,11 @@ func (service serviceSend) SendText(ctx context.Context, request domainSend.Mess
 	if err != nil {
 		return response, err
 	}
+	return service.sendText(ctx, client, dataWaRecipient, request)
+}
 
+// sendText is SendText once the recipient is known (WTF: split out for tests).
+func (service serviceSend) sendText(ctx context.Context, client *whatsmeow.Client, dataWaRecipient types.JID, request domainSend.MessageRequest) (response domainSend.GenericResponse, err error) {
 	// Create base message
 	msg := &waE2E.Message{
 		ExtendedTextMessage: &waE2E.ExtendedTextMessage{
@@ -365,6 +369,9 @@ func (service serviceSend) SendText(ctx context.Context, request domainSend.Mess
 
 	msg.ExtendedTextMessage.ContextInfo = service.mergeReplyContext(ctx, msg.ExtendedTextMessage.ContextInfo, request.ReplyMessageID)
 	msg.ExtendedTextMessage.ContextInfo = withAllowReshare(msg.ExtendedTextMessage.ContextInfo, request.AllowReshare)
+	if request.LinkPreview { // WTF
+		addLinkCard(ctx, client, dataWaRecipient, msg.ExtendedTextMessage)
+	}
 
 	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, request.Message)
 	if err != nil {
@@ -1219,7 +1226,11 @@ func buildLinkPreviewMessage(ctx context.Context, client *whatsmeow.Client, reci
 	if err != nil {
 		return nil, err
 	}
+	return linkPreviewMessage(ctx, client, recipient, text, link, metadata), nil
+}
 
+// linkPreviewMessage is a text message with a preview card made of metadata.
+func linkPreviewMessage(ctx context.Context, client *whatsmeow.Client, recipient types.JID, text, link string, metadata utils.Metadata) *waE2E.Message {
 	if metadata.Width != nil && metadata.Height != nil {
 		logrus.Debugf("Image dimensions: %dx%d", *metadata.Width, *metadata.Height)
 	} else {
@@ -1254,7 +1265,7 @@ func buildLinkPreviewMessage(ctx context.Context, client *whatsmeow.Client, reci
 		}
 	}
 
-	return msg, nil
+	return msg
 }
 
 func buildLinkMessageText(caption, link string) string {

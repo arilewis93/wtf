@@ -27,6 +27,9 @@ func NewChatService(chatStorageRepo domainChatStorage.IChatStorageRepository) do
 }
 
 func (service serviceChat) ListChats(ctx context.Context, request domainChat.ListChatsRequest) (response domainChat.ListChatsResponse, err error) {
+	if err = refuseSendOnly(ctx); err != nil { // WTF
+		return response, err
+	}
 	if err = validations.ValidateListChats(ctx, &request); err != nil {
 		return response, err
 	}
@@ -100,6 +103,9 @@ func (service serviceChat) ListChats(ctx context.Context, request domainChat.Lis
 }
 
 func (service serviceChat) GetChatMessages(ctx context.Context, request domainChat.GetChatMessagesRequest) (response domainChat.GetChatMessagesResponse, err error) {
+	if err = refuseSendOnly(ctx); err != nil { // WTF
+		return response, err
+	}
 	if err = validations.ValidateGetChatMessages(ctx, &request); err != nil {
 		return response, err
 	}
@@ -435,6 +441,9 @@ func (service serviceChat) ArchiveChat(ctx context.Context, request domainChat.A
 // *events.HistorySync (ON_DEMAND), which the existing history-sync handler
 // persists into chat storage the same way it does for the initial bootstrap.
 func (service serviceChat) RequestChatHistory(ctx context.Context, request domainChat.RequestChatHistoryRequest) (response domainChat.RequestChatHistoryResponse, err error) {
+	if err = refuseSendOnly(ctx); err != nil { // WTF
+		return response, err
+	}
 	if err = validations.ValidateRequestChatHistory(ctx, &request); err != nil {
 		return response, err
 	}

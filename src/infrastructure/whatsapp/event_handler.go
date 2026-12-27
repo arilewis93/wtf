@@ -49,6 +49,12 @@ func handler(ctx context.Context, instance *DeviceInstance, rawEvt any) {
 		runEventHook(ctx, instance, rawEvt)
 	}
 
+	// WTF: the one gate for a send-only number: nothing about its chats goes further.
+	if !linkEvent(rawEvt) && SendOnly(instance) {
+		instance.UpdateStateFromClient()
+		return
+	}
+
 	chatStorageRepo := instance.GetChatStorage()
 	client := instance.GetClient()
 

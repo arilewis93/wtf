@@ -2,6 +2,7 @@ package whatsapp
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 
 	domainApp "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/app"
@@ -37,6 +38,8 @@ type DeviceInstance struct {
 	// cannot interrupt a scan in progress by restarting the login under it.
 	loginAttempt       *domainApp.LoginResponse
 	loginAttemptExpiry time.Time
+
+	sendOnly atomic.Bool // WTF: the last answer SendOnly read; see send_only.go
 }
 
 func NewDeviceInstance(deviceID string, client *whatsmeow.Client, chatStorageRepo domainChatStorage.IChatStorageRepository) *DeviceInstance {

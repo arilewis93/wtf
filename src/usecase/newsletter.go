@@ -43,6 +43,9 @@ func (service serviceNewsletter) Unfollow(ctx context.Context, request domainNew
 }
 
 func (service serviceNewsletter) GetMessages(ctx context.Context, request domainNewsletter.GetMessagesRequest) (response domainNewsletter.GetMessagesResponse, err error) {
+	if err = refuseSendOnly(ctx); err != nil { // WTF
+		return response, err
+	}
 	if err = validations.ValidateGetNewsletterMessages(ctx, &request); err != nil {
 		return response, err
 	}
@@ -86,6 +89,9 @@ func (service serviceNewsletter) GetMessages(ctx context.Context, request domain
 }
 
 func (service serviceNewsletter) DownloadMedia(ctx context.Context, request domainNewsletter.DownloadMediaRequest) (response domainNewsletter.DownloadMediaResponse, err error) {
+	if err = refuseSendOnly(ctx); err != nil { // WTF
+		return response, err
+	}
 	if err = validations.ValidateDownloadNewsletterMedia(ctx, request); err != nil {
 		return response, err
 	}
@@ -128,6 +134,9 @@ func (service serviceNewsletter) DownloadMedia(ctx context.Context, request doma
 	extractedMedia, err := utils.ExtractMedia(ctx, client, dateDir, downloadable)
 	if err != nil {
 		return response, fmt.Errorf("failed to download newsletter media: %w", err)
+	}
+	if err = dropIfSendOnly(ctx, extractedMedia.MediaPath); err != nil { // WTF
+		return response, err
 	}
 
 	fileInfo, statErr := os.Stat(extractedMedia.MediaPath)

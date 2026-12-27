@@ -81,6 +81,10 @@ func handleHistorySync(ctx context.Context, evt *events.HistorySync, chatStorage
 		return
 	}
 
+	if SendOnlyFromContext(ctx) { // WTF: made send only while this was being written
+		_ = os.Remove(fileName)
+		return
+	}
 	log.Infof("Wrote history sync to %s", fileName)
 
 	// Process history sync data to database

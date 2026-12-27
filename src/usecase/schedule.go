@@ -162,6 +162,9 @@ func (s *ScheduleService) validateScheduledPayload(ctx context.Context, messageT
 // validateScheduledForward runs SendForward's storage checks up front so a
 // forward that can never be sent is rejected now rather than when it is due.
 func (s *ScheduleService) validateScheduledForward(ctx context.Context, request domainSend.ForwardRequest) error {
+	if err := refuseSendOnly(ctx); err != nil { // WTF
+		return err
+	}
 	if err := validations.ValidateForwardMessage(ctx, request); err != nil {
 		return err
 	}

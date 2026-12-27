@@ -134,6 +134,10 @@ func (service serviceMessage) MarkAsRead(ctx context.Context, request domainMess
 
 	senderJID := client.Store.ID.ToNonAD()
 	if chatJID.Server == types.GroupServer {
+		// WTF: a group receipt names the sender, which only the stored copy knows.
+		if err = refuseSendOnly(ctx); err != nil {
+			return response, err
+		}
 		if service.chatStorageRepo == nil {
 			return response, fmt.Errorf("cannot mark message %s as read without chat storage", request.MessageID)
 		}
@@ -180,6 +184,9 @@ func (service serviceMessage) MarkAsRead(ctx context.Context, request domainMess
 }
 
 func (service serviceMessage) MarkAsPlayed(ctx context.Context, request domainMessage.MarkAsPlayedRequest) (response domainMessage.GenericResponse, err error) {
+	if err = refuseSendOnly(ctx); err != nil { // WTF
+		return response, err
+	}
 	if err = validations.ValidateMarkAsRead(ctx, request); err != nil {
 		return response, err
 	}
@@ -598,6 +605,9 @@ func (service serviceMessage) StarMessage(ctx context.Context, request domainMes
 
 // DownloadMedia implements message.IMessageService.
 func (service serviceMessage) DownloadMedia(ctx context.Context, request domainMessage.DownloadMediaRequest) (response domainMessage.DownloadMediaResponse, err error) {
+	if err = refuseSendOnly(ctx); err != nil { // WTF
+		return response, err
+	}
 	if err = validations.ValidateDownloadMedia(ctx, request); err != nil {
 		return response, err
 	}
@@ -662,6 +672,9 @@ func (service serviceMessage) DownloadMedia(ctx context.Context, request domainM
 	extractedMedia, err := utils.ExtractMedia(ctx, client, dateDir, downloadableMsg)
 	if err != nil {
 		return response, fmt.Errorf("failed to download media: %v", err)
+	}
+	if err = dropIfSendOnly(ctx, extractedMedia.MediaPath); err != nil { // WTF
+		return response, err
 	}
 
 	// Get file size

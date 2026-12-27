@@ -18,6 +18,9 @@ import (
 )
 
 func (service serviceSend) SendForward(ctx context.Context, request domainSend.ForwardRequest) (response domainSend.GenericResponse, err error) {
+	if err = refuseSendOnly(ctx); err != nil { // WTF
+		return response, err
+	}
 	if err = validations.ValidateForwardMessage(ctx, request); err != nil {
 		return response, err
 	}

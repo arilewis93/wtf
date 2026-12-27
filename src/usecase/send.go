@@ -207,6 +207,10 @@ func (service serviceSend) wrapSendMessage(ctx context.Context, client *whatsmeo
 		return whatsmeow.SendResponse{}, normalizeSendError(err)
 	}
 
+	if whatsapp.SendOnlyFromContext(ctx) { // WTF: nothing to keep (storage would refuse it too)
+		return ts, nil
+	}
+
 	// Store the sent message using chatstorage
 	senderJID := whatsapp.OwnSenderJID(client)
 

@@ -150,16 +150,19 @@ type MediaInfo struct {
 // one specific whatsmeow session. ADJID is empty until the first connect after
 // pairing (the :NN suffix is only known once the socket authenticates).
 type DeviceRecord struct {
-	DeviceID                  string    `db:"device_id"`
-	DisplayName               string    `db:"display_name"`
-	JID                       string    `db:"jid"`
-	ADJID                     string    `db:"ad_jid"`
-	WebhookURL                *string   `db:"webhook_url"`
-	WebhookSecret             string    `db:"webhook_secret"`
-	WebhookEvents             string    `db:"webhook_events"`
-	WebhookInsecureSkipVerify bool      `db:"webhook_insecure_skip_verify"`
-	CreatedAt                 time.Time `db:"created_at"`
-	UpdatedAt                 time.Time `db:"updated_at"`
+	DeviceID                  string  `db:"device_id"`
+	DisplayName               string  `db:"display_name"`
+	JID                       string  `db:"jid"`
+	ADJID                     string  `db:"ad_jid"`
+	WebhookURL                *string `db:"webhook_url"`
+	WebhookSecret             string  `db:"webhook_secret"`
+	WebhookEvents             string  `db:"webhook_events"`
+	WebhookInsecureSkipVerify bool    `db:"webhook_insecure_skip_verify"`
+	// WTF: SendOnly numbers send but keep nothing. Read only here: SaveDeviceRecord
+	// never writes it, only SetDeviceSendOnly does.
+	SendOnly  bool      `db:"send_only"`
+	CreatedAt time.Time `db:"created_at"`
+	UpdatedAt time.Time `db:"updated_at"`
 }
 
 // DeviceWebhookConfig holds the complete webhook configuration for a device.

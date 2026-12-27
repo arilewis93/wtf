@@ -2,7 +2,7 @@
      GET /ui/devices/:id/link and POST /ui/devices/:id/pair-code: the body of
      the shared "Link WhatsApp" dialog, drawn by the "link_fragment"
      sub-template. */}}
-{{define "link_modal.html"}}{{template "link_fragment" (dict "ID" .Data.ID "Error" .Data.Error "PairCode" .Data.PairCode "Mode" .Data.Mode "CSRF" .CSRF)}}{{end}}
+{{define "link_modal.html"}}{{template "link_fragment" (dict "ID" .Data.ID "Error" .Data.Error "PairCode" .Data.PairCode "Mode" .Data.Mode "SendOnly" .Data.SendOnly "SigninNumber" .Data.SigninNumber "CSRF" .CSRF)}}{{end}}
 
 {{define "link_fragment"}}
 {{if .Error}}
@@ -23,6 +23,7 @@
   </ol>
   <p class="waiting" aria-live="polite"><span class="pulse" aria-hidden="true"></span>Waiting for your phone</p>
   {{template "link_ended" (dict "ID" .ID "Mode" "pair")}}
+  {{if not .SigninNumber}}{{template "send_only_choice" (dict "ID" .ID "On" .SendOnly "CSRF" .CSRF)}}{{end}}
   <div class="link-more">
     <button type="button" class="btn btn-ghost mode-switch-btn" hx-get="/ui/devices/{{.ID}}/link?mode=pair" hx-target="closest .link-body" hx-swap="innerHTML">{{icon "refresh-cw"}}<span>Get a new code</span></button>
     <button type="button" class="btn btn-ghost mode-switch-btn" hx-get="/ui/devices/{{.ID}}/link?mode=qr" hx-target="closest .link-body" hx-swap="innerHTML">{{icon "qr-code"}}<span>Use a QR code instead</span></button>
@@ -62,6 +63,7 @@
     </form>
     <p class="pair-hint">You'll get a code to enter in WhatsApp on this phone.</p>
   </section>
+  {{if not .SigninNumber}}{{template "send_only_choice" (dict "ID" .ID "On" .SendOnly "CSRF" .CSRF)}}{{end}}
   <button type="button" class="btn btn-ghost mode-switch-btn to-pair" data-link-mode="pair">{{icon "phone"}}<span>Use a phone number instead</span></button>
   <button type="button" class="btn btn-ghost mode-switch-btn to-qr" data-link-mode="qr">{{icon "qr-code"}}<span>Show QR code instead</span></button>
 </div>
@@ -79,4 +81,29 @@
   <p class="link-ended-title link-ended-failed">We couldn't load a code.</p>
   <button type="button" class="btn btn-primary" hx-get="/ui/devices/{{.ID}}/link?mode={{.Mode}}" hx-target="closest .link-body" hx-swap="innerHTML">{{icon "refresh-cw"}}<span>Get a new code</span></button>
 </div>
+{{end}}
+
+{{/* send_only_choice is the link dialog's Send only checkbox. It saves the
+     moment it is ticked, so it is in force before the phone finishes linking,
+     and is redrawn from what was saved. Ask: something is already stored for
+     the number, so the person says yes to deleting it first. */}}
+{{define "send_only_choice.html"}}{{template "send_only_choice" (dict "ID" .Data.ID "On" .Data.On "Ask" .Data.Ask "Error" .Data.Error "CSRF" .CSRF)}}{{end}}
+{{define "send_only_choice"}}
+<div class="send-only-choice" hx-target="this" hx-swap="outerHTML" hx-headers='{"X-CSRF-Token":"{{.CSRF}}"}'>
+  <label class="check check-box"><input type="checkbox" id="send-only-{{.ID}}" name="send_only" value="1"{{if .On}} checked{{end}} aria-describedby="send-only-hint-{{.ID}}"
+    hx-post="/ui/devices/{{.ID}}/send-only" hx-disabled-elt="this"><span class="check-text"><span class="check-title">Send only</span>
+    <span class="check-hint" id="send-only-hint-{{.ID}}">Send from this number without its messages, chats and media being kept here.</span></span></label>
+  {{if .Ask}}
+  {{template "send_only_ask" .}}
+  {{end}}
+  {{if .Error}}<p class="form-error" role="alert">{{.Error}}</p>{{end}}
+</div>
+{{end}}
+
+{{/* The question itself, drawn inside the link dialog. */}}
+{{define "send_only_ask"}}
+  <div class="notice notice-warn send-only-ask" role="alert">{{icon "triangle-alert"}}<div>
+    <p>Send only deletes the messages, chats and media stored here for this number.</p>
+    <button type="button" class="btn btn-danger btn-sm" hx-post="/ui/devices/{{.ID}}/send-only" hx-vals='{"send_only":"1","confirm_delete":"1"}' hx-disabled-elt="this">Delete and turn on</button>
+  </div></div>
 {{end}}

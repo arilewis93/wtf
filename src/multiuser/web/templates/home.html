@@ -37,6 +37,18 @@
        "Title" (printf "Unlink %s?" (or .Label .DisplayName (phone .PhoneNumber)))
        "Body" (printf "%sTo link this number again, scan a new QR code or use a pairing code." (or (and (eq .ID $.Data.ServiceID) "This is the sign-in number. Nobody will be able to sign in by WhatsApp. ") ""))
        "Button" "Unlink")}}
+  {{$name := or .Label .DisplayName (phone .PhoneNumber)}}
+  {{if .SendOnly}}
+  {{template "confirm" (dict "ID" (printf "send-only-%s" .ID) "Action" (printf "/ui/devices/%s/send-only" .ID) "CSRF" $.CSRF "Icon" "send" "Primary" true
+       "Title" (printf "Turn off send only for %s?" $name)
+       "Body" "From now on this number's messages, chats and media are kept here, and go to your webhook if you set one." "Button" "Turn off")}}
+  {{else if ne .ID $.Data.ServiceID}}
+  {{template "confirm" (dict "ID" (printf "send-only-%s" .ID) "Action" (printf "/ui/devices/%s/send-only" .ID) "CSRF" $.CSRF "Icon" "send"
+       "Hidden" (dict "send_only" "1" "confirm_delete" "1")
+       "Title" (printf "Make %s send only?" $name)
+       "Items" (list "Its messages, chats and media stored here are deleted" "New messages aren't kept here or sent to your webhook")
+       "Body" "You can still send, and scheduled messages still go out. Nothing changes on your phone." "Button" "Delete and turn on")}}
+  {{end}}
   {{end}}
   {{end}}
   {{else}}
@@ -75,7 +87,7 @@
   {{else if eq $d.PhoneNumber ""}}
   <span class="row-icon row-icon-muted" aria-hidden="true">{{icon "smartphone"}}</span>
   <div class="row-main">
-    <p class="row-title">Not linked yet</p>
+    <p class="row-title">Not linked yet{{if $d.SendOnly}}{{template "send_only_tag"}}{{end}}</p>
     <p class="row-sub">Finish linking to use this number.</p>
   </div>
   <span class="pill pill-muted">Not linked</span>
@@ -83,7 +95,7 @@
   <span class="row-icon {{if eq $d.State "logged_in"}}row-icon-ok{{else}}row-icon-warn{{end}}" aria-hidden="true">{{icon "smartphone"}}</span>
   <div class="row-main">
     {{$title := or $d.Label $d.DisplayName}}
-    <p class="row-title">{{if $title}}{{$title}}{{else}}{{phone $d.PhoneNumber}}{{end}}{{if and .ServiceID (eq $d.ID .ServiceID)}} <span class="tag">Sign-in number</span>{{end}}</p>
+    <p class="row-title">{{if $title}}{{$title}}{{else}}{{phone $d.PhoneNumber}}{{end}}{{if and .ServiceID (eq $d.ID .ServiceID)}} <span class="tag">Sign-in number</span>{{end}}{{if $d.SendOnly}}{{template "send_only_tag"}}{{end}}</p>
     <p class="row-sub">{{if $title}}<span class="row-sub-part">{{phone $d.PhoneNumber}}</span>{{end}}{{if and (eq $d.State "logged_in") (recent $d.CreatedAt)}}<span class="row-sub-part row-sub-new">Just linked</span>{{else if not $d.CreatedAt.IsZero}}<span class="row-sub-part">Added {{since $d.CreatedAt}}</span>{{end}}</p>
     {{if .Flash}}<p class="row-flash row-flash-ok" role="status">{{icon "check"}}<span>{{.Flash}}</span></p>{{end}}
     {{if .Checking}}<p class="row-flash" role="status"><span class="spinner" aria-hidden="true"></span><span>Reconnecting…</span></p>{{end}}
@@ -107,7 +119,10 @@
       <button type="button" class="menu-item" role="menuitem" data-open-dialog="link-dialog" data-dialog-title="Webhook"
               hx-get="/ui/devices/{{$d.ID}}/webhook" hx-target="#link-dialog-body" hx-swap="innerHTML">{{icon "webhook"}}<span>Webhook</span></button>
       {{end}}
-      {{if and .IsAdmin (not .ServiceID) (eq $d.State "logged_in")}}
+      {{if ne $d.ID .ServiceID}}
+      <button type="button" class="menu-item" role="menuitem" data-open-dialog="send-only-{{$d.ID}}">{{icon "send"}}<span>Turn {{if $d.SendOnly}}off{{else}}on{{end}} send only</span></button>
+      {{end}}
+      {{if and .IsAdmin (not .ServiceID) (not $d.SendOnly) (eq $d.State "logged_in")}}
       <form method="post" action="/admin/settings/service-number" class="inline-form">
         <input type="hidden" name="csrf" value="{{.CSRF}}">
         <input type="hidden" name="device_id" value="{{$d.ID}}">

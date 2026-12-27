@@ -213,8 +213,9 @@ func TestDangerButtonsOutsideDialogsOnlyOpenOne(t *testing.T) {
 	for _, f := range entries {
 		b, _ := templatesFS.ReadFile("templates/" + f.Name())
 		outside := dialogRE.ReplaceAllString(string(b), "")
-		// The confirm form partial is drawn inside a dialog by "confirm".
-		outside = regexp.MustCompile(`(?s)\{\{define "confirm_form"\}\}.*?(\{\{define |\z)`).ReplaceAllString(outside, "$1")
+		// Drawn inside a dialog, and themselves the question: the confirm form
+		// partial (by "confirm") and send_only_ask (in the link dialog).
+		outside = regexp.MustCompile(`(?s)\{\{define "(?:confirm_form|send_only_ask)"\}\}.*?(\{\{define |\z)`).ReplaceAllString(outside, "$1")
 		for _, m := range btnRE.FindAllString(outside, -1) {
 			require.Contains(t, m, `type="button"`, "%s: %s", f.Name(), m)
 			require.Contains(t, m, "data-open-dialog", "%s: %s", f.Name(), m)

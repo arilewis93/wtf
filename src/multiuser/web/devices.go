@@ -42,7 +42,7 @@ func mountDevices(app *fiber.App, d Deps) {
 		return renderRow(c, d, c.Params("id"), n)
 	})
 	app.Post("/ui/devices", page, csrf, func(c fiber.Ctx) error {
-		id, err := d.StartLinking(c.Context())
+		id, err := d.StartLinking(c.Context(), false)
 		var r *Refusal
 		if errors.As(err, &r) {
 			return d.render(c, fiber.StatusOK, "link_modal.html", "", map[string]any{"Error": r.Msg})
@@ -50,7 +50,7 @@ func mountDevices(app *fiber.App, d Deps) {
 		if err != nil {
 			return err
 		}
-		return d.render(c, fiber.StatusOK, "link_modal.html", "", map[string]any{"ID": id})
+		return renderLink(c, d, id, nil)
 	})
 
 	// Re-opens the shared link dialog's content for a device that was already
@@ -59,16 +59,11 @@ func mountDevices(app *fiber.App, d Deps) {
 	// check as every other route here, so this can't be used to probe
 	// another user's device ids.
 	app.Get("/ui/devices/:id/link", page, func(c fiber.Ctx) error {
-		if _, err := d.Devices.GetDevice(c.Context(), c.Params("id")); errors.Is(err, pkgError.ErrDeviceNotFound) {
-			return fiber.ErrNotFound
-		} else if err != nil {
-			return err
-		}
 		mode := c.Query("mode") // "qr" or "pair" pins the link dialog's view
 		if mode != "qr" && mode != "pair" {
 			mode = ""
 		}
-		return d.render(c, fiber.StatusOK, "link_modal.html", "", map[string]any{"ID": c.Params("id"), "Mode": mode})
+		return renderLink(c, d, c.Params("id"), map[string]any{"Mode": mode})
 	})
 
 	app.Get("/ui/devices/:id/qr.png", page, func(c fiber.Ctx) error {
@@ -123,7 +118,7 @@ func mountDevices(app *fiber.App, d Deps) {
 				"ID": c.Params("id"), "Error": "We couldn't get a code for that number. Check it and try again.",
 			})
 		}
-		return d.render(c, fiber.StatusOK, "link_modal.html", "", map[string]any{"ID": c.Params("id"), "PairCode": code})
+		return renderLink(c, d, c.Params("id"), map[string]any{"PairCode": code})
 	})
 
 	app.Get("/ui/devices/:id/status", page, func(c fiber.Ctx) error {
@@ -160,6 +155,37 @@ func mountDevices(app *fiber.App, d Deps) {
 		return renderRow(c, d, id, 1)
 	})
 
+	// Send only. The link dialog's checkbox posts here with htmx and gets the
+	// choice back as it now stands (or the question to answer first); the row
+	// menu's confirm dialog posts a plain form and goes home.
+	app.Post("/ui/devices/:id/send-only", page, csrf, func(c fiber.Ctx) error {
+		id, on := c.Params("id"), c.FormValue("send_only") == "1"
+		err := d.SetNumberSendOnly(c.Context(), id, on, c.FormValue("confirm_delete") == "1")
+		if errors.Is(err, pkgError.ErrDeviceNotFound) {
+			return fiber.ErrNotFound
+		}
+		ask := errors.Is(err, pkgError.ErrSendOnlyConfirmDelete)
+		var r *Refusal
+		if err != nil && !ask && !errors.As(err, &r) {
+			return err
+		}
+		if c.Get("HX-Request") != "true" {
+			if err != nil {
+				return c.Status(fiber.StatusConflict).SendString(err.Error())
+			}
+			return c.Redirect().Status(fiber.StatusSeeOther).To("/")
+		}
+		dev, gerr := d.Devices.GetDevice(c.Context(), id)
+		if gerr != nil {
+			return gerr
+		}
+		data := map[string]any{"ID": id, "On": dev.SendOnly, "Ask": ask}
+		if r != nil {
+			data["Error"] = r.Msg
+		}
+		return d.render(c, fiber.StatusOK, "send_only_choice.html", "", data)
+	})
+
 	app.Post("/ui/devices/:id/unlink", page, csrf, func(c fiber.Ctx) error {
 		if err := d.Devices.RemoveDevice(c.Context(), c.Params("id")); err != nil {
 			if errors.Is(err, pkgError.ErrDeviceNotFound) {
@@ -169,6 +195,26 @@ func mountDevices(app *fiber.App, d Deps) {
 		}
 		return c.Redirect().Status(fiber.StatusSeeOther).To("/")
 	})
+}
+
+// renderLink draws the link dialog's body for one of the caller's numbers.
+func renderLink(c fiber.Ctx, d Deps, id string, extra map[string]any) error {
+	dev, err := d.Devices.GetDevice(c.Context(), id)
+	if errors.Is(err, pkgError.ErrDeviceNotFound) {
+		return fiber.ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	signin, _, err := d.Store.Setting(c.Context(), store.SettingServiceDeviceID)
+	if err != nil {
+		return err
+	}
+	data := map[string]any{"ID": id, "SendOnly": dev.SendOnly, "SigninNumber": signin == id}
+	for k, v := range extra {
+		data[k] = v
+	}
+	return d.render(c, fiber.StatusOK, "link_modal.html", "", data)
 }
 
 // reconnectChecks is how many times (3 seconds apart) a reconnecting row

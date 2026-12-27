@@ -312,6 +312,9 @@ func (handler *Device) SetSendOnly(c fiber.Ctx) error {
 		ConfirmDelete bool  `json:"confirm_delete"`
 	}
 	if err := c.Bind().Body(&req); err != nil || req.SendOnly == nil {
+		// Another user's number is a 404 whatever the body.
+		_, err := handler.Service.GetDevice(c.Context(), deviceID)
+		utils.PanicIfNeeded(err)
 		return c.Status(fiber.StatusBadRequest).JSON(utils.ResponseData{
 			Status:  400,
 			Code:    "BAD_REQUEST",

@@ -932,6 +932,14 @@ main:focus { outline: none; }
 .field-hint { color: var(--ink-3); font-size: var(--text-sm); }
 .check { display: flex; align-items: center; gap: var(--s-2); margin-top: var(--s-3); color: var(--ink); cursor: pointer; }
 .check input { width: 18px; height: 18px; accent-color: var(--accent); flex: none; }
+/* a checkbox with a line of explanation under its name (Send only) */
+.check-box { align-items: flex-start; margin-top: 0; min-height: 44px; padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.check-box input { margin-top: 2px; }
+.check-text { display: flex; flex-direction: column; gap: 2px; text-align: left; }
+.check-title { font-weight: var(--weight-medium); }
+.check-hint { color: var(--ink-3); font-size: var(--text-sm); }
+.send-only-choice { display: flex; flex-direction: column; gap: var(--s-2); width: 100%; }
+.send-only-ask p { margin: 0 0 var(--s-2); }
 /* A quiet line at the foot of a page (how long messages are kept). */
 .page-note { display: flex; align-items: center; gap: var(--s-2); margin: var(--s-6) 0 0; color: var(--ink-3); font-size: var(--text-sm); }
 .page-note .icon { --icon: 16px; }

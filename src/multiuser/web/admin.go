@@ -427,7 +427,7 @@ func settingsData(ctx context.Context, d Deps) (settingsView, error) {
 	}
 	linked := make([]domainDevice.Device, 0, len(devices))
 	for _, dev := range devices {
-		if dev.PhoneNumber != "" {
+		if dev.PhoneNumber != "" && !dev.SendOnly { // the sign-in number has to receive
 			linked = append(linked, dev)
 		}
 	}

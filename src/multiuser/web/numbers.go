@@ -20,12 +20,13 @@ const (
 // numberView is one WhatsApp number as a row shows it, for the owner's own
 // list and the admin's view of a user's numbers.
 type numberView struct {
-	ID      string
-	State   string
-	Phone   string // bare digits or "+..." as stored; shown with the phone helper
-	Name    string
-	Added   time.Time
-	Refusal string // store.Refusal* when State is numRefused
+	ID       string
+	State    string
+	Phone    string // bare digits or "+..." as stored; shown with the phone helper
+	Name     string
+	Added    time.Time
+	Refusal  string // store.Refusal* when State is numRefused
+	SendOnly bool
 }
 
 // Title is the row's main line: the name, else the number, else nothing.
@@ -51,7 +52,7 @@ func numberViews(devs []domainDevice.Device, slots map[string]store.Slot) []numb
 	out := make([]numberView, 0, len(devs))
 	for _, d := range devs {
 		sl := slots[d.ID]
-		v := numberView{ID: d.ID, Phone: d.PhoneNumber, Name: d.DisplayName, Added: d.CreatedAt}
+		v := numberView{ID: d.ID, Phone: d.PhoneNumber, Name: d.DisplayName, Added: d.CreatedAt, SendOnly: d.SendOnly}
 		switch {
 		case d.PhoneNumber != "" && d.State == domainDevice.DeviceStateLoggedIn:
 			v.State = numConnected

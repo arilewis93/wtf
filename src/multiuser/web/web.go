@@ -36,6 +36,7 @@ var iconsFS embed.FS
 var tmpl = template.Must(template.New("").Funcs(template.FuncMap{
 	"ago":   humanAgo,
 	"dict":  templateDict,
+	"list":  func(items ...string) []string { return items },
 	"icon":  icon,
 	"phone": displayPhone,
 	"since": func(t time.Time) string { return humanAgo(&t) },

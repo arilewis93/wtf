@@ -216,6 +216,7 @@ var numberTools = map[string]map[string]any{
 	mcpauth.NumberStatusTool:    {},
 	mcpauth.ReconnectNumberTool: {},
 	mcpauth.RenameNumberTool:    {"label": "mine now"},
+	mcpauth.SetSendOnlyTool:     {"send_only": true, "confirm_delete": true},
 	mcpauth.GetWebhookTool:      {},
 	mcpauth.SetWebhookTool:      {"url": "https://1.1.1.1/hook", "secret": "x"},
 	mcpauth.RemoveWebhookTool:   {},

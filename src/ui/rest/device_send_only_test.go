@@ -115,5 +115,5 @@ func TestSendOnlyIsChangedAndReported(t *testing.T) {
 
 	status, code, _ = callDevices(t, svc, http.MethodPut, "/devices/other/send-only", `{"send_only":true}`)
 	require.Equal(t, 404, status)
-	require.Equal(t, "DEVICE_NOT_FOUND", code)
+	require.Equal(t, "NOT_FOUND", code)
 }

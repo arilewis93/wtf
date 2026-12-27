@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -156,4 +157,17 @@ func TestSigninNumberAndSendOnlyExcludeEachOther(t *testing.T) {
 	require.Equal(t, http.StatusConflict, resp.StatusCode)
 	require.Contains(t, body, "sign-in number")
 	require.False(t, stub.sendOnly("d_work"))
+}
+
+// The link dialog opens over the list, which has a dialog of its own for the
+// same number: the menu finds that one by id.
+func TestSendOnlyIDsDoNotClashOnOnePage(t *testing.T) {
+	e, _, ck, _ := sendOnlyEnv(t)
+	seen := map[string]bool{}
+	for _, m := range regexp.MustCompile(` id="([^"]*send-only[^"]*)"`).FindAllStringSubmatch(
+		get(t, e, ck, "/")+get(t, e, ck, "/ui/devices/d_work/link"), -1) {
+		require.False(t, seen[m[1]], m[1])
+		seen[m[1]] = true
+	}
+	require.NotEmpty(t, seen)
 }

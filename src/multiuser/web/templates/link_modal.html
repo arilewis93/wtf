@@ -92,7 +92,7 @@
 {{with .Data.Row}}{{template "device_row" (dict "D" .D "N" .N "CSRF" $.CSRF "IsAdmin" .IsAdmin "ServiceID" .ServiceID "OOB" true)}}{{end}}{{end}}
 {{define "send_only_choice"}}
 <div class="send-only-choice" data-row="row-{{.ID}}" hx-target="this" hx-swap="outerHTML" hx-headers='{"X-CSRF-Token":"{{.CSRF}}"}'>
-  <label class="check check-box"><input type="checkbox" id="send-only-{{.ID}}" name="send_only" value="1"{{if .On}} checked{{end}} aria-describedby="send-only-hint-{{.ID}}"
+  <label class="check check-box"><input type="checkbox" id="send-only-box-{{.ID}}" name="send_only" value="1"{{if .On}} checked{{end}} aria-describedby="send-only-hint-{{.ID}}"
     hx-post="/ui/devices/{{.ID}}/send-only" hx-disabled-elt="this"><span class="check-text"><span class="check-title">Send only</span>
     <span class="check-hint" id="send-only-hint-{{.ID}}">Send from this number without its messages, chats and media being kept here.</span></span></label>
   {{if .Ask}}

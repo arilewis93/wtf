@@ -1,6 +1,7 @@
 package rest
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -20,6 +21,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/rest/middleware"
 	"github.com/gofiber/fiber/v3"
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 )
 
@@ -148,4 +150,27 @@ func TestChatwootHistorySyncRefusesASendOnlyNumber(t *testing.T) {
 	resp, body := doJSON(t, app, http.MethodPost, "/chatwoot/sync", `{"device_id":"dev1"}`)
 	require.Equal(t, http.StatusConflict, resp.StatusCode)
 	require.Contains(t, body, `"SEND_ONLY"`)
+}
+
+// Which number a Chatwoot webhook is for is only known once it is parsed, so
+// its text stays out of the log for every number.
+func TestChatwootWebhookTextIsNotLogged(t *testing.T) {
+	chatwoot.InitClientRegistry(nil)
+	t.Cleanup(func() { chatwoot.InitClientRegistry(nil) })
+	var logs bytes.Buffer
+	oldLevel, oldOut := logrus.GetLevel(), logrus.StandardLogger().Out
+	logrus.SetLevel(logrus.DebugLevel)
+	logrus.SetOutput(&logs)
+	t.Cleanup(func() { logrus.SetLevel(oldLevel); logrus.SetOutput(oldOut) })
+
+	app := fiber.New()
+	app.Post("/chatwoot/webhook", (&ChatwootHandler{ChatStorageRepo: &deviceWebhookTestRepo{count: 2}}).HandleWebhook)
+	req := httptest.NewRequest(http.MethodPost, "/chatwoot/webhook", strings.NewReader(
+		`{"event":"message_created","message_type":"outgoing","account":{"id":1},"conversation":{"id":5,"inbox_id":9},"content":"private words"}`))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := app.Test(req)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Contains(t, logs.String(), "Chatwoot Webhook")
+	require.NotContains(t, logs.String(), "private words")
 }

@@ -341,7 +341,7 @@ func (h *ChatwootHandler) HandleWebhook(c fiber.Ctx) error {
 		return c.SendStatus(fiber.StatusUnauthorized)
 	}
 
-	logrus.Debugf("Chatwoot Webhook raw body: %s", string(c.Body()))
+	logrus.Debugf("Chatwoot Webhook: received %d bytes", len(c.Body())) // WTF: never the text
 
 	var payload chatwoot.WebhookPayload
 	if err := c.Bind().Body(&payload); err != nil {

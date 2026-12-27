@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/websocket"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/validations"
 	"github.com/sirupsen/logrus"
+	"go.mau.fi/whatsmeow/types"
 )
 
 type serviceDevice struct {
@@ -27,10 +29,10 @@ func NewDeviceService(manager *whatsapp.DeviceManager, app domainApp.IAppUsecase
 	}
 }
 
-// missing is the answer about a device that is not here: gone, unless the saved
-// ones could not be loaded (WTF).
-func (s *serviceDevice) missing() error {
-	if s.manager.NotReady() {
+// missing is the answer about a device that is not here: gone, unless it, or
+// every saved one, could not be loaded (WTF).
+func (s *serviceDevice) missing(deviceID string) error {
+	if s.manager.Unread(deviceID) {
 		return pkgError.ErrDevicesLoading
 	}
 	return pkgError.ErrDeviceNotFound
@@ -46,6 +48,11 @@ func (s *serviceDevice) ListDevices(_ context.Context) ([]domainDevice.Device, e
 		inst.UpdateStateFromClient()
 		result = append(result, convertInstance(inst))
 	}
+	for _, rec := range s.manager.UnreadDevices() {
+		if rec.DeviceID != "" {
+			result = append(result, heldBackDevice(rec))
+		}
+	}
 	return result, nil
 }
 
@@ -58,7 +65,24 @@ func (s *serviceDevice) GetDevice(_ context.Context, deviceID string) (*domainDe
 		device := convertInstance(inst)
 		return &device, nil
 	}
-	return nil, s.missing()
+	for _, rec := range s.manager.UnreadDevices() {
+		if deviceID != "" && rec.DeviceID == deviceID {
+			device := heldBackDevice(rec)
+			return &device, nil
+		}
+	}
+	return nil, s.missing(deviceID)
+}
+
+// heldBackDevice is a slot whose row could not be read, as it is listed: still
+// there and still linked, if it was, but not connected (WTF).
+func heldBackDevice(rec chatstorage.DeviceRecord) domainDevice.Device {
+	device := domainDevice.Device{ID: rec.DeviceID, DisplayName: rec.DisplayName, JID: rec.JID, SendOnly: rec.SendOnly,
+		State: domainDevice.DeviceStateDisconnected, Link: domainDevice.LinkUnlinked}
+	if jid, err := types.ParseJID(rec.JID); err == nil && jid.User != "" {
+		device.PhoneNumber, device.Link = jid.User, domainDevice.LinkLinked
+	}
+	return device
 }
 
 func (s *serviceDevice) AddDevice(ctx context.Context, deviceID string, webhook *chatstorage.DeviceWebhookConfig) (*domainDevice.Device, error) {
@@ -108,8 +132,8 @@ func (s *serviceDevice) RemoveDevice(ctx context.Context, deviceID string) (bool
 	// purge, so we propagate the error instead of masking it as success.
 	loggedOut, err := s.manager.PurgeDeviceReporting(ctx, deviceID)
 	if err != nil {
-		if strings.Contains(err.Error(), "not found") {
-			return false, s.missing()
+		if errors.Is(err, pkgError.ErrDevicesLoading) || strings.Contains(err.Error(), "not found") {
+			return false, s.missing(deviceID)
 		}
 		logrus.WithError(err).Warnf("[DEVICE] purge for %s failed", deviceID)
 		return false, fmt.Errorf("purge device %s: %w", deviceID, err)
@@ -152,7 +176,7 @@ func (s *serviceDevice) CurrentLoginAttempt(_ context.Context, deviceID string) 
 	}
 	inst, ok := s.manager.GetDevice(deviceID)
 	if !ok {
-		return domainApp.LoginResponse{}, false, pkgError.ErrDeviceNotFound
+		return domainApp.LoginResponse{}, false, s.missing(deviceID)
 	}
 	if inst.IsLoggedIn() {
 		return domainApp.LoginResponse{}, false, nil
@@ -220,7 +244,7 @@ func (s *serviceDevice) ReconnectDevice(_ context.Context, deviceID string) erro
 		client.Disconnect()
 		return client.Connect()
 	}
-	return s.missing()
+	return s.missing(deviceID)
 }
 
 func (s *serviceDevice) GetStatus(_ context.Context, deviceID string) (bool, bool, error) {
@@ -243,7 +267,7 @@ func (s *serviceDevice) GetStatus(_ context.Context, deviceID string) (bool, boo
 		_ = state
 		return client.IsConnected(), client.IsLoggedIn(), nil
 	}
-	return false, false, s.missing()
+	return false, false, s.missing(deviceID)
 }
 
 // SetDeviceWebhook sets the webhook URL for a specific device.
@@ -254,7 +278,7 @@ func (s *serviceDevice) SetDeviceWebhook(ctx context.Context, deviceID string, w
 
 	_, ok := s.manager.GetDevice(deviceID)
 	if !ok {
-		return pkgError.ErrDeviceNotFound
+		return s.missing(deviceID)
 	}
 
 	storage := s.manager.GetStorage()
@@ -292,7 +316,7 @@ func (s *serviceDevice) GetDeviceWebhook(ctx context.Context, deviceID string) (
 
 	_, ok := s.manager.GetDevice(deviceID)
 	if !ok {
-		return "", s.missing()
+		return "", s.missing(deviceID)
 	}
 
 	storage := s.manager.GetStorage()
@@ -321,7 +345,7 @@ func (s *serviceDevice) SetDeviceWebhookConfig(ctx context.Context, deviceID str
 
 	_, ok := s.manager.GetDevice(deviceID)
 	if !ok {
-		return pkgError.ErrDeviceNotFound
+		return s.missing(deviceID)
 	}
 
 	storage := s.manager.GetStorage()
@@ -352,7 +376,7 @@ func (s *serviceDevice) GetDeviceWebhookConfig(ctx context.Context, deviceID str
 
 	_, ok := s.manager.GetDevice(deviceID)
 	if !ok {
-		return nil, pkgError.ErrDeviceNotFound
+		return nil, s.missing(deviceID)
 	}
 
 	storage := s.manager.GetStorage()

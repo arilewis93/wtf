@@ -271,7 +271,7 @@ func liveSlots(dm *whatsapp.DeviceManager) func() []owners.PairedDevice {
 			}
 			out = append(out, owners.PairedDevice{ID: inst.ID(), JID: jid})
 		}
-		return out
+		return append(out, heldBack(dm)...)
 	}
 }
 
@@ -282,6 +282,14 @@ func (p dmPairs) Paired() []owners.PairedDevice {
 	var out []owners.PairedDevice
 	for _, inst := range p.dm.ListDevices() {
 		out = append(out, owners.PairedDevice{ID: inst.ID(), JID: inst.JID()})
+	}
+	return append(out, heldBack(p.dm)...)
+}
+
+// heldBack lists the slots whose row could not be read: each still has its number.
+func heldBack(dm *whatsapp.DeviceManager) (out []owners.PairedDevice) {
+	for _, rec := range dm.UnreadDevices() {
+		out = append(out, owners.PairedDevice{ID: rec.DeviceID, JID: rec.JID})
 	}
 	return out
 }

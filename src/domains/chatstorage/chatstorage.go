@@ -163,9 +163,12 @@ type DeviceRecord struct {
 	WebhookInsecureSkipVerify bool    `db:"webhook_insecure_skip_verify"`
 	// WTF: SendOnly numbers send but keep nothing. Read only here: SaveDeviceRecord
 	// never writes it, only SetDeviceSendOnly does.
-	SendOnly  bool      `db:"send_only"`
-	CreatedAt time.Time `db:"created_at"`
-	UpdatedAt time.Time `db:"updated_at"`
+	SendOnly bool `db:"send_only"`
+	// WTF: Unreadable marks a row that exists but could not be read. It holds only
+	// what could be: whose slot it is. Never treat such a slot as gone or free.
+	Unreadable bool      `db:"-"`
+	CreatedAt  time.Time `db:"created_at"`
+	UpdatedAt  time.Time `db:"updated_at"`
 }
 
 // SendOnlyScope says what else, besides the slot itself, a send-only change may

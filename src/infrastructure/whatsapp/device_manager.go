@@ -1,6 +1,7 @@
 package whatsapp
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatwoot"
+	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	fiberUtils "github.com/gofiber/utils/v2"
 	"github.com/sirupsen/logrus"
 	"go.mau.fi/whatsmeow"
@@ -35,6 +37,8 @@ type DeviceManager struct {
 
 	sendOnlyMu sync.Mutex  // WTF: see SetSendOnly
 	notLoaded  atomic.Bool // WTF: see NotReady
+
+	unread []*domainChatStorage.DeviceRecord // WTF: see heldBack; guarded by mu
 }
 
 func NewDeviceManager(store *sqlstore.Container, keys *sqlstore.Container, chatStorageRepo domainChatStorage.IChatStorageRepository) *DeviceManager {
@@ -198,7 +202,7 @@ func (m *DeviceManager) DefaultDevice() *DeviceInstance {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	if len(m.devices) != 1 {
+	if len(m.devices) != 1 || len(m.unread) > 0 { // WTF: one that is held back may be the one meant
 		return nil
 	}
 
@@ -224,7 +228,7 @@ func (m *DeviceManager) ResolveDevice(deviceID string) (*DeviceInstance, string,
 		if inst, ok := m.getDeviceByJID(trimmedID); ok && inst != nil {
 			return inst, inst.ID(), nil
 		}
-		return nil, trimmedID, fmt.Errorf("device %s not found", trimmedID)
+		return nil, trimmedID, m.missing(trimmedID)
 	}
 
 	if inst := m.DefaultDevice(); inst != nil {
@@ -250,7 +254,7 @@ func (m *DeviceManager) resolveDeviceForPurge(deviceID string) (*DeviceInstance,
 	if inst, ok := m.getDeviceByJID(deviceID); ok && inst != nil {
 		return inst, inst.ID(), nil
 	}
-	return nil, deviceID, fmt.Errorf("device %s not found", deviceID)
+	return nil, deviceID, m.missing(deviceID)
 }
 
 // nonADJIDClaimedByOtherSlot reports whether another registered slot still uses the
@@ -378,6 +382,9 @@ func (m *DeviceManager) PurgeDevice(ctx context.Context, deviceID string) error 
 func (m *DeviceManager) LinkOf(deviceID string) string {
 	inst, ok := m.GetDevice(deviceID)
 	if !ok || inst == nil {
+		if rec := m.heldBack(deviceID); rec != nil {
+			return cmp.Or(rec.ADJID, rec.JID)
+		}
 		return ""
 	}
 	inst.UpdateStateFromClient()
@@ -523,7 +530,7 @@ func (m *DeviceManager) LogoutDeviceReporting(ctx context.Context, deviceID stri
 
 	inst, ok := m.GetDevice(deviceID)
 	if !ok || inst == nil {
-		return false, fmt.Errorf("device %s not found", deviceID)
+		return false, m.missing(deviceID)
 	}
 
 	if cli := inst.GetClient(); cli != nil {
@@ -627,6 +634,9 @@ func (m *DeviceManager) CreateDevice(ctx context.Context, requestedID string) (*
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if m.heldBackLocked(id) != nil {
+		return nil, pkgError.ErrDevicesLoading
+	}
 	if _, exists := m.devices[id]; exists {
 		return nil, fmt.Errorf("device %s already exists", id)
 	}
@@ -737,6 +747,12 @@ func (m *DeviceManager) LoadExistingDevices(ctx context.Context) error {
 		}
 		m.mu.RUnlock()
 
+		// WTF: a slot that is held back keeps its session.
+		if exactMatch == nil && m.heldBack(adJID) != nil {
+			continue
+		}
+		numberClaimed = numberClaimed || m.heldBack(nonAD) != nil
+
 		// Slot already mapped to this exact companion session.
 		if exactMatch != nil {
 			m.applyStoreJID(exactMatch, *dev.ID)
@@ -816,6 +832,17 @@ func (m *DeviceManager) persistInstanceRecord(inst *DeviceInstance) {
 // companion sessions (issue #760), and even a genuinely stale record is only skipped
 // here — deletion belongs to explicit remove/purge.
 func (m *DeviceManager) loadFromRegistry(records []*domainChatStorage.DeviceRecord) {
+	// WTF: see heldBack
+	var unread []*domainChatStorage.DeviceRecord
+	for _, rec := range records {
+		if rec != nil && rec.Unreadable {
+			unread = append(unread, rec)
+		}
+	}
+	m.mu.Lock()
+	m.unread = unread
+	m.mu.Unlock()
+
 	// Collect JIDs from manual devices (device_id doesn't contain @)
 	manualDeviceJIDs := make(map[string]bool)
 	for _, rec := range records {
@@ -832,7 +859,7 @@ func (m *DeviceManager) loadFromRegistry(records []*domainChatStorage.DeviceReco
 	// bare number, where a duplicate is ambiguous and skipped (never deleted).
 	seenIdentities := make(map[string]bool)
 	for _, rec := range records {
-		if rec == nil || strings.TrimSpace(rec.DeviceID) == "" {
+		if rec == nil || rec.Unreadable || strings.TrimSpace(rec.DeviceID) == "" {
 			continue
 		}
 
@@ -872,6 +899,13 @@ func (m *DeviceManager) loadFromRegistry(records []*domainChatStorage.DeviceReco
 			delete(m.devices, existingByJID.ID())
 			m.mu.Unlock()
 			logrus.Infof("[DEVICE_MANAGER] replacing in-memory device %s with registry device %s", existingByJID.ID(), rec.DeviceID)
+		}
+
+		// WTF: loaded before, by a load that failed later on. It keeps its client: a
+		// second one for the same number would throw the first out, and so on.
+		if loaded, ok := m.GetDevice(rec.DeviceID); ok && existingByJID == nil {
+			loaded.UpdateStateFromClient()
+			continue
 		}
 
 		// Create device instance
@@ -934,6 +968,9 @@ func (m *DeviceManager) EnsureClient(ctx context.Context, deviceID string) (*Dev
 		return nil, fmt.Errorf("device manager not initialized")
 	}
 
+	if _, ok := m.GetDevice(deviceID); !ok && m.heldBack(deviceID) != nil { // WTF
+		return nil, pkgError.ErrDevicesLoading
+	}
 	inst := m.ensureInstance(deviceID)
 	if existing := inst.GetClient(); existing != nil {
 		inst.UpdateStateFromClient()
@@ -1094,7 +1131,7 @@ func (m *DeviceManager) companionClaimedByOther(deviceID, adJID string) bool {
 			return true
 		}
 	}
-	return false
+	return m.heldBackLocked(adJID) != nil // WTF
 }
 
 func (m *DeviceManager) configureKeysStore(ctx context.Context, device *store.Device) error {

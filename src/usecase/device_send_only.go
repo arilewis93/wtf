@@ -17,7 +17,7 @@ func (s *serviceDevice) SetSendOnly(_ context.Context, deviceID string, change d
 	}
 	inst, ok := s.manager.GetDevice(deviceID)
 	if !ok {
-		return pkgError.ErrDeviceNotFound
+		return s.missing(deviceID)
 	}
 	if change.On && !change.ConfirmDelete {
 		stored := change.MediaStored

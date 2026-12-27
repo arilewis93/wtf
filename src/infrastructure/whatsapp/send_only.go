@@ -3,7 +3,6 @@ package whatsapp
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/sirupsen/logrus"
 	"go.mau.fi/whatsmeow"
@@ -113,7 +113,7 @@ var errMadeSendOnly = errors.New("the number was made send only")
 func (m *DeviceManager) SetSendOnly(deviceID string, on bool, scope domainChatStorage.SendOnlyScope) error {
 	inst, ok := m.GetDevice(deviceID)
 	if !ok || m.storage == nil {
-		return fmt.Errorf("device %s not found", deviceID)
+		return m.missing(deviceID)
 	}
 	// Between pairing and the first connect only the live client knows the
 	// number: save it first, so the database rule and the delete both match it.
@@ -153,6 +153,9 @@ func (m *DeviceManager) SetSendOnly(deviceID string, on bool, scope domainChatSt
 // and says so when it cannot: SendOnly's "yes" then must not lead to a delete.
 func (m *DeviceManager) SendOnlySetting(deviceID string) (on bool, jid string, err error) {
 	inst, ok := m.GetDevice(deviceID)
+	if rec := m.heldBack(deviceID); !ok && rec != nil {
+		return rec.SendOnly, rec.JID, pkgError.ErrDevicesLoading // still linked, so not to be taken for signed out
+	}
 	if !ok || inst == nil || m.storage == nil {
 		return false, "", nil
 	}

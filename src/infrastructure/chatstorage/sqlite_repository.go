@@ -1888,10 +1888,11 @@ func (r *SQLiteRepository) SaveDeviceRecord(record *domainChatStorage.DeviceReco
 	return err
 }
 
-// ListDeviceRecords returns all registered devices.
+// ListDeviceRecords returns all registered devices, those whose row cannot be
+// read marked Unreadable.
 func (r *SQLiteRepository) ListDeviceRecords() ([]*domainChatStorage.DeviceRecord, error) {
 	rows, err := r.db.Query(`
-		SELECT device_id, display_name, jid, COALESCE(ad_jid, ''), COALESCE(send_only, FALSE), created_at, updated_at
+		SELECT COALESCE(device_id, ''), COALESCE(display_name, ''), COALESCE(jid, ''), COALESCE(ad_jid, ''), COALESCE(send_only, FALSE), created_at, updated_at
 		FROM devices
 		ORDER BY created_at ASC
 	`)
@@ -1903,8 +1904,15 @@ func (r *SQLiteRepository) ListDeviceRecords() ([]*domainChatStorage.DeviceRecor
 	var records []*domainChatStorage.DeviceRecord
 	for rows.Next() {
 		var rec domainChatStorage.DeviceRecord
-		if err := rows.Scan(&rec.DeviceID, &rec.DisplayName, &rec.JID, &rec.ADJID, &rec.SendOnly, &rec.CreatedAt, &rec.UpdatedAt); err != nil {
-			return nil, err
+		err := rows.Scan(&rec.DeviceID, &rec.DisplayName, &rec.JID, &rec.ADJID, &rec.SendOnly, &rec.CreatedAt, &rec.UpdatedAt)
+		if err != nil || strings.TrimSpace(rec.DeviceID) == "" { // WTF: one damaged row must not hide the rest
+			// Scan fills the columns in order, so whose row it is, is known.
+			rec.Unreadable = true
+			name := rec.DeviceID
+			if name == "" || strings.Contains(name, "@") { // the number itself, and err may quote it too
+				name = "without a name of its own"
+			}
+			logrus.Errorf("[CHATSTORAGE] device %s cannot be read and is held back until its row in devices is repaired", name)
 		}
 		records = append(records, &rec)
 	}
@@ -1920,7 +1928,7 @@ func (r *SQLiteRepository) GetDeviceRecord(deviceID string) (*domainChatStorage.
 
 	rec := &domainChatStorage.DeviceRecord{}
 	err := r.db.QueryRow(`
-		SELECT device_id, display_name, jid, COALESCE(ad_jid, ''), COALESCE(send_only, FALSE), created_at, updated_at
+		SELECT device_id, COALESCE(display_name, ''), COALESCE(jid, ''), COALESCE(ad_jid, ''), COALESCE(send_only, FALSE), created_at, updated_at
 		FROM devices
 		WHERE device_id = ?
 		LIMIT 1
@@ -1945,7 +1953,7 @@ func (r *SQLiteRepository) GetDeviceRecordByJID(jid string) (*domainChatStorage.
 	}
 
 	rows, err := r.db.Query(`
-		SELECT device_id, display_name, jid, COALESCE(ad_jid, ''), webhook_url, COALESCE(webhook_secret, ''), COALESCE(webhook_events, ''), COALESCE(webhook_insecure_skip_verify, FALSE), COALESCE(send_only, FALSE), created_at, updated_at
+		SELECT COALESCE(device_id, ''), COALESCE(display_name, ''), COALESCE(jid, ''), COALESCE(ad_jid, ''), webhook_url, COALESCE(webhook_secret, ''), COALESCE(webhook_events, ''), COALESCE(webhook_insecure_skip_verify, FALSE), COALESCE(send_only, FALSE), created_at, updated_at
 		FROM devices
 		WHERE jid = ? OR ad_jid = ?
 		LIMIT 2

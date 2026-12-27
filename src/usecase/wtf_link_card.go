@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/sirupsen/logrus"
@@ -82,26 +83,52 @@ func addLinkCard(ctx context.Context, client *whatsmeow.Client, recipient types.
 
 var linkRe = regexp.MustCompile(`(?i)(?:^|[^\w@.])((?:https?://|www\.)[^\s<>"“”]+)`)
 
+const (
+	linkTextMax  = 64 << 10 // no card for a longer text
+	linkMax      = 2048
+	linkTrailers = ".,;:!?'*_~…»"
+)
+
+var linkClosers = map[rune]string{')': "(", ']': "[", '}': "{"}
+
 // firstLink finds the first web address in text, as WhatsApp would underline
-// it: without the punctuation that follows it in a sentence.
+// it: without the punctuation that follows it in a sentence. The text is the
+// caller's, so this takes one pass whatever it holds.
 func firstLink(text string) string {
+	if len(text) > linkTextMax {
+		return ""
+	}
 	for _, m := range linkRe.FindAllStringSubmatch(text, -1) {
 		link := m[1]
-		for link != "" {
-			trimmed := strings.TrimRight(link, ".,;:!?'*_~…»")
-			for open, shut := range map[string]string{"(": ")", "[": "]", "{": "}"} {
-				if strings.HasSuffix(trimmed, shut) && strings.Count(trimmed, shut) > strings.Count(trimmed, open) {
-					trimmed = strings.TrimSuffix(trimmed, shut)
-				}
+		if len(link) > linkMax {
+			// Only what follows the address may be cut off, never a part of it.
+			if strings.Trim(link[linkMax:], linkTrailers+")]}") != "" {
+				continue
 			}
-			if trimmed == link {
-				break
-			}
-			link = trimmed
+			link = link[:linkMax]
 		}
+		link = trimLinkEnd(link)
 		if _, host, _ := strings.Cut(strings.ToLower(link), "://"); host != "" || strings.HasPrefix(strings.ToLower(link), "www.") {
 			return link
 		}
 	}
 	return ""
+}
+
+// trimLinkEnd drops punctuation from the end, and brackets the link did not open.
+func trimLinkEnd(link string) string {
+	extra := map[rune]int{} // closing brackets with no opening one
+	for shut, open := range linkClosers {
+		extra[shut] = strings.Count(link, string(shut)) - strings.Count(link, open)
+	}
+	for link != "" {
+		r, size := utf8.DecodeLastRuneInString(link)
+		if extra[r] > 0 {
+			extra[r]--
+		} else if !strings.ContainsRune(linkTrailers, r) || r == utf8.RuneError {
+			break
+		}
+		link = link[:len(link)-size]
+	}
+	return link
 }

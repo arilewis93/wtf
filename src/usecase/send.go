@@ -1695,6 +1695,9 @@ func (service serviceSend) getMentionFromText(ctx context.Context, messages stri
 // resolveMentions combines @phone mentions parsed from text with explicit (ghost)
 // mentions, deduplicated so the same person is not mentioned twice.
 func (service serviceSend) resolveMentions(ctx context.Context, text string, mentions []string, recipientJID types.JID) []string {
+	if domainSend.MentionsOff(ctx) { // WTF: one-number API keys
+		return nil
+	}
 	result := service.getMentionFromText(ctx, text)
 	if len(mentions) > 0 {
 		result = utils.UniqueStrings(append(result, service.getMentionsFromList(ctx, mentions, recipientJID)...))

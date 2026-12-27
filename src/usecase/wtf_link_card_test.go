@@ -3,12 +3,18 @@ package usecase
 import (
 	"context"
 	"errors"
+	"image"
+	"image/jpeg"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -35,6 +41,37 @@ func TestFirstLinkInText(t *testing.T) {
 	} {
 		require.Equal(t, want, firstLink(text), text)
 	}
+}
+
+// The text is the caller's, so looking through it must stay cheap whatever it is.
+func TestFindingTheLinkIsQuickAndBounded(t *testing.T) {
+	const page = "https://a.example/"
+	long := page + strings.Repeat("x", 2048-len(page))
+	for name, c := range map[string]struct{ text, want string }{
+		"closers":           {page + strings.Repeat(")", 60_000), page},
+		"mixed":             {page + strings.Repeat(").", 30_000), page},
+		"nested":            {page + strings.Repeat("(", 30_000) + strings.Repeat(")", 30_000), ""},
+		"as long as it may": {long, long},
+		"too long a link":   {long + "x", ""},
+		"cut at a dot":      {long[:2047] + ".php", ""},
+		"next one":          {long + "x " + page, page},
+		"cut in a letter":   {long[:2047] + "é", ""},
+		"64 KB":             {strings.Repeat("a ", 32<<10-len(page)/2) + page, page},
+		"over 64 KB":        {page + strings.Repeat(" a", 32<<10), ""},
+		"a megabyte":        {page + strings.Repeat(")", 1<<20), ""},
+	} {
+		start := time.Now()
+		require.Equal(t, c.want, firstLink(c.text), name)
+		require.Less(t, time.Since(start), 200*time.Millisecond, name)
+	}
+}
+
+// A one-number key's sends mention nobody, though the text holds a number.
+func TestMentionsOffLeavesTheTextAlone(t *testing.T) {
+	jid := types.NewJID("27825550100", types.DefaultUserServer)
+	inst := whatsapp.NewDeviceInstance("d_1", whatsmeow.NewClient(&store.Device{ID: &jid}, nil), nil)
+	ctx := domainSend.WithoutMentions(whatsapp.ContextWithDevice(context.Background(), inst))
+	require.Empty(t, serviceSend{}.resolveMentions(ctx, "hi @27825550199", []string{"27825550198"}, jid))
 }
 
 func cardFixture(t *testing.T, fetch func(context.Context, string) (utils.Metadata, error)) (*serviceSend, func() *waE2E.Message) {
@@ -142,4 +179,19 @@ func TestOnlyAFewCardsAreMadeAtOnce(t *testing.T) {
 	wg.Wait()
 	require.LessOrEqual(t, most, cap(linkCardSlots))
 	require.Greater(t, most, 1)
+}
+
+// The preview limits are for thumbnails. A photo somebody sends is opened
+// whatever its size: this one has 12 megapixels, as phones take them.
+func TestAPhonePhotoIsNotHeldToThePreviewLimit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "photo.jpg")
+	f, err := os.Create(path)
+	require.NoError(t, err)
+	require.NoError(t, jpeg.Encode(f, image.NewGray(image.Rect(0, 0, 4032, 3024)), nil))
+	require.NoError(t, f.Close())
+	for _, hd := range []bool{false, true} {
+		img, err := openImageForSend(path, hd)
+		require.NoError(t, err)
+		require.Equal(t, 4032, img.Bounds().Dx())
+	}
 }

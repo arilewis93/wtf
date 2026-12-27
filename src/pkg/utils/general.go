@@ -240,45 +240,12 @@ func fetchMetadata(ctx context.Context, client *http.Client, urlStr string, maxR
 		return meta, fmt.Errorf("HTTP request failed with status: %s", response.Status)
 	}
 
-	// Parse the HTML document
-	document, err := goquery.NewDocumentFromReader(response.Body)
+	page, err := io.ReadAll(io.LimitReader(response.Body, previewPageMaxBytes))
 	if err != nil {
 		return meta, err
 	}
-
-	document.Find("meta[name='description']").Each(func(index int, element *goquery.Selection) {
-		meta.Description, _ = element.Attr("content")
-	})
-
-	// find title - try multiple sources
-	// First try og:title
-	document.Find("meta[property='og:title']").Each(func(index int, element *goquery.Selection) {
-		if content, exists := element.Attr("content"); exists && content != "" {
-			meta.Title = content
-		}
-	})
-	// If og:title not found, try regular title tag
-	if meta.Title == "" {
-		document.Find("title").Each(func(index int, element *goquery.Selection) {
-			meta.Title = element.Text()
-		})
-	}
-
-	// Try to find image URL from various sources
-	// First try og:image
-	document.Find("meta[property='og:image']").Each(func(index int, element *goquery.Selection) {
-		if content, exists := element.Attr("content"); exists && content != "" {
-			meta.Image = content
-		}
-	})
-
-	// If og:image not found, try twitter:image
-	if meta.Image == "" {
-		document.Find("meta[name='twitter:image']").Each(func(index int, element *goquery.Selection) {
-			if content, exists := element.Attr("content"); exists && content != "" {
-				meta.Image = content
-			}
-		})
+	if err := withPreviewSlot(ctx, func() error { return readPreviewPage(page, &meta) }); err != nil {
+		return meta, err
 	}
 
 	// If an image URL is found, resolve it if it's relative
@@ -326,21 +293,8 @@ func fetchMetadata(ctx context.Context, client *http.Client, urlStr string, maxR
 							logrus.Warnf("Downloaded image exceeds max size: %d > %d", len(imageData), maxImageSize)
 						} else {
 							// Validate image by decoding it
-							img, err := decodePreviewImage(imageData)
-							if err != nil {
-								logrus.Warnf("Failed to decode image: %v", err)
-							} else {
-								imageThumb, jpegThumb, width, height, prepErr := buildLinkPreviewThumbnails(img)
-								if prepErr != nil {
-									logrus.Warnf("Failed to prepare link preview thumbnail: %v", prepErr)
-								} else {
-									meta.ImageThumb = imageThumb
-									meta.JPEGThumb = jpegThumb
-									meta.Width = &width
-									meta.Height = &height
-
-									logrus.Debugf("Image dimensions: %dx%d", width, height)
-								}
+							if err := withPreviewSlot(ctx, func() error { return readPreviewPicture(imageData, &meta) }); err != nil {
+								logrus.Warnf("Failed to prepare link preview thumbnail: %v", err)
 							}
 						}
 					}
@@ -352,9 +306,85 @@ func fetchMetadata(ctx context.Context, client *http.Client, urlStr string, maxR
 	return meta, nil
 }
 
-// previewImageMaxPixels bounds what a preview picture may unpack to: a file of a
-// few bytes can claim any size, and decoding reserves the memory for it.
-const previewImageMaxPixels = 25_000_000
+// readPreviewPage reads the title, description and picture address of a page.
+func readPreviewPage(page []byte, meta *Metadata) error {
+	document, err := goquery.NewDocumentFromReader(bytes.NewReader(page))
+	if err != nil {
+		return err
+	}
+
+	document.Find("meta[name='description']").Each(func(index int, element *goquery.Selection) {
+		meta.Description, _ = element.Attr("content")
+	})
+
+	// find title - try multiple sources
+	// First try og:title
+	document.Find("meta[property='og:title']").Each(func(index int, element *goquery.Selection) {
+		if content, exists := element.Attr("content"); exists && content != "" {
+			meta.Title = content
+		}
+	})
+	// If og:title not found, try regular title tag
+	if meta.Title == "" {
+		document.Find("title").Each(func(index int, element *goquery.Selection) {
+			meta.Title = element.Text()
+		})
+	}
+
+	// Try to find image URL from various sources
+	// First try og:image
+	document.Find("meta[property='og:image']").Each(func(index int, element *goquery.Selection) {
+		if content, exists := element.Attr("content"); exists && content != "" {
+			meta.Image = content
+		}
+	})
+
+	// If og:image not found, try twitter:image
+	if meta.Image == "" {
+		document.Find("meta[name='twitter:image']").Each(func(index int, element *goquery.Selection) {
+			if content, exists := element.Attr("content"); exists && content != "" {
+				meta.Image = content
+			}
+		})
+	}
+	return nil
+}
+
+func readPreviewPicture(data []byte, meta *Metadata) error {
+	img, err := decodePreviewImage(data)
+	if err != nil {
+		return err
+	}
+	imageThumb, jpegThumb, width, height, err := buildLinkPreviewThumbnails(img)
+	if err != nil {
+		return err
+	}
+	meta.ImageThumb, meta.JPEGThumb = imageThumb, jpegThumb
+	meta.Width, meta.Height = &width, &height
+	return nil
+}
+
+const (
+	// previewImageMaxPixels bounds what a preview picture may unpack to: a file of
+	// a few bytes can claim any size, and decoding reserves the memory for it, up
+	// to eight bytes a pixel. A picture that is itself being sent is not held to it.
+	previewImageMaxPixels = 5_000_000
+	previewPageMaxBytes   = 5 << 20
+)
+
+// previewSlots is how many pages or preview pictures are open at once, over
+// every message. Neither is held while waiting for the network.
+var previewSlots = make(chan struct{}, 2)
+
+func withPreviewSlot(ctx context.Context, open func() error) error {
+	select {
+	case previewSlots <- struct{}{}:
+		defer func() { <-previewSlots }()
+		return open()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
 
 func decodePreviewImage(data []byte) (image.Image, error) {
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))

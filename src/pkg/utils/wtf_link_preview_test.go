@@ -1,8 +1,11 @@
 package utils
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"image"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -68,4 +71,48 @@ func TestLinkPreviewAsksOnceAndStopsWhenTold(t *testing.T) {
 func TestDecodeRefusesAnImageTooLargeToOpen(t *testing.T) {
 	_, err := decodePreviewImage([]byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\xea\x60\x00\x00\xea\x60\x08\x02\x00\x00\x00\x0f\xb0\xe2\x15"))
 	require.ErrorContains(t, err, "too large")
+}
+
+// A preview picture ends up a few hundred pixels wide, but opening it first
+// takes eight bytes a pixel, so its size and how many are open are both bounded.
+func TestPreviewPicturesAreSmallAndFewAtATime(t *testing.T) {
+	require.LessOrEqual(t, previewImageMaxPixels, 5_000_000)
+	require.Equal(t, 2, cap(previewSlots))
+	var pic bytes.Buffer
+	require.NoError(t, png.Encode(&pic, image.NewGray(image.Rect(0, 0, 100, 100))))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/a.png" {
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(pic.Bytes())
+			return
+		}
+		fmt.Fprint(w, `<title>Party</title><meta property="og:image" content="/a.png">`)
+	}))
+	defer srv.Close()
+	// Both places taken: a card gives up in time, and /send/link waits its turn.
+	previewSlots <- struct{}{}
+	previewSlots <- struct{}{}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, err := fetchMetadata(ctx, srv.Client(), srv.URL, 1)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	saved := OutboundClient
+	OutboundClient = func(time.Duration) *http.Client { return srv.Client() }
+	t.Cleanup(func() { OutboundClient = saved })
+	done := make(chan Metadata, 1)
+	go func() {
+		meta, _ := GetMetaDataFromURL(srv.URL)
+		done <- meta
+	}()
+	select {
+	case <-done:
+		t.Fatal("/send/link opened a page outside the limit")
+	case <-time.After(150 * time.Millisecond):
+	}
+	<-previewSlots
+	meta := <-done
+	require.Equal(t, "Party", meta.Title)
+	require.NotEmpty(t, meta.ImageThumb)
+	<-previewSlots
+	require.Empty(t, previewSlots, "every place is given back")
 }

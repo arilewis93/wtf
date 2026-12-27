@@ -61,6 +61,21 @@ An admin lets people in from Admin › Waitlist, one click per person: that
 creates the account and sends the sign-in link in the chat they started. Admins
 can also add someone directly from Users › Add user.
 
+**Send only**: a number can be set to send and keep nothing. Its messages in
+and out, reactions, edits, polls, media, chats and history are never stored,
+logged or passed on (webhook, Chatwoot, auto-reply), and anything that reads
+them is refused with 409 `SEND_ONLY`. Sending works as usual, scheduled sends
+included; replies go out without the quoted message, and a chat's disappearing
+timer is not picked up by itself (pass `duration`). Set it when linking, with
+the Send only box beside the QR code, `"send_only": true` on `POST /devices`, or
+`wtf_link_number`; it is in force before the phone is linked. Change it later
+from the number's menu, `PUT /devices/:id/send-only` or `wtf_set_send_only`.
+Turning it on deletes what is stored here for that number and asks first
+(`confirm_delete`); scheduled sends still to go stay. Turning it off keeps
+messages from then on. The sign-in number cannot be send only. Without
+multi-user mode the setting works too, but media files already downloaded are
+in one shared folder and are not deleted.
+
 **Retention** — in multi-user mode, messages and media are deleted once they
 are older than `WTF_RETENTION_HOURS` (24 by default), for every account and
 number, the sign-in number included. An hourly run deletes messages and what

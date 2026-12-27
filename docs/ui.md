@@ -79,6 +79,9 @@ one `<select>` below 600px (house rule B4).
 | `.empty` (`.empty-art`, `.empty-title`, `.empty-text`) | Empty states, with the action inside. |
 | `.stats` > `.stat` | Stat tiles. |
 | `.field`, `.label`, `.input`, `.select-wrap` | Form fields; 16px text on touch screens. |
+| `.check.check-box` | A checkbox with a line of explanation under its name, the whole box a tap target. |
+| `{{template "send_only_choice" (dict "ID" … "On" … "CSRF" …)}}` | The Send only box in the link dialog. It saves as it is ticked and comes back as saved, asking first (`Ask`) when something would be deleted; with a row behind the dialog, app.js asks for that to be redrawn too. A save that fails puts the box back and fills its `.form-error` from `data-save-failed`. |
+| `{{template "send_only_tag"}}` | The mark beside a send-only number's name. |
 | `.form-error`, `.notice` | Errors (hidden while empty, so JS can fill them) and neutral notices. |
 | `{{template "confirm" (dict ...)}}` | Every destructive confirmation: native `<dialog>`, Cancel focused first. |
 | `{{template "sheet" (dict "Title" ...)}}` | The htmx-filled content dialog (`#link-dialog-body`); shows a spinner while empty. |
@@ -93,7 +96,7 @@ one `<select>` below 600px (house rule B4).
 | `.page-note` | A quiet line at the foot of a page, icon first (My WhatsApp: "Messages and media are deleted after 24 hours.", from `WTF_RETENTION_HOURS`, hidden when off). |
 | `.nudge` (`data-nudge`, `data-dismiss`) | A dismissible suggestion card (add a passkey); dismissal is remembered per browser. |
 | `.row-flash` | In-row feedback (Reconnecting…, Reconnected., Couldn't reconnect). |
-| `confirm` with `Items`, `Typed`/`TypedName`, `Busy`, `HX`, `Primary` | `Items` lists plainly what goes; `Typed` asks for typed confirmation (Delete account: the number or DELETE) and posts with htmx, an error coming back as the form (`confirm_form`); `Busy` is the button's words while it runs; `HX` posts into the opener's `data-dialog-target` row and closes on success; `Primary` is a confirmation that is not destructive (Let in). A danger button outside a dialog only ever opens one (shape test). |
+| `confirm` with `Items`, `Typed`/`TypedName`, `Busy`, `HX`, `Primary` | `Items` lists plainly what goes; `Typed` asks for typed confirmation (Delete account: the number or DELETE) and posts with htmx, an error coming back as the form (`confirm_form`); `Busy` is the button's words while it runs; `HX` posts into the opener's `data-dialog-target` row and closes on success; `Primary` is a confirmation that is not destructive (Let in); `Hidden` (a dict) adds fixed fields to the form. A danger button outside a dialog only ever opens one (shape test). |
 | `{{template "nav_switcher" (dict "Label" … "ID" … "Items" []switchItem)}}` | An either/or choice that navigates (Waiting / Declined, All / Active / Disabled): links on a wide screen, one full-width select on a phone, the same on every page (shape test). |
 | `.trow-hl` | The row a link was for: the user just added (Done after Add user opens `/admin/users?new=<id>`, the row pinned first) or the number searched from Activity (`/admin/users?q=<digits>#user-<id>`). |
 | `data-reload-on-close="<path>"` | Closing the dialog goes there (a bare attribute reloads the page). |
@@ -144,6 +147,13 @@ node multiuser/web/preview/shoot.js ../.preview/site ../.preview/shots
 # options: --viewports phone,tablet,desktop,laptop,hd  --schemes light,dark  --only home,signin
 # (laptop is 1280x800 and hd 1366x768, both with a mouse: the full sidebar)
 # a shot may also list "click" selectors (a kebab, then an item) and "viewportOnly".
+```
+
+The Send only controls are also clicked through in a real browser, over the real
+pages, owner checks and storage (only WhatsApp's login is played):
+
+```sh
+WTF_PREVIEW_LIVE=$PWD/../.preview/live go test ./multiuser/web/ -run TestPreviewLive -count=1 -v
 ```
 
 `shoot.js` needs Playwright (`require('playwright')`). It writes

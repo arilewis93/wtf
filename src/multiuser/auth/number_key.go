@@ -96,14 +96,9 @@ func (m *Manager) OneNumberKey(livePhone func(deviceID string) string) fiber.Han
 				return deviceNotFound(c)
 			}
 		}
-		query := c.Request().URI().QueryArgs()
-		var drop []string
-		for k, v := range query.All() {
-			if namesDevice(string(k)) {
-				if len(v) > 0 && string(v) != key.DeviceID {
-					return deviceNotFound(c)
-				}
-				drop = append(drop, string(k))
+		for k, v := range c.Request().URI().QueryArgs().All() {
+			if namesDevice(string(k)) && len(v) > 0 && string(v) != key.DeviceID {
+				return deviceNotFound(c)
 			}
 		}
 		switch judgeBody(c, key.DeviceID) {
@@ -115,12 +110,9 @@ func (m *Manager) OneNumberKey(livePhone func(deviceID string) string) fiber.Han
 			return refuseKey(c, fiber.StatusBadRequest, "BAD_REQUEST", "send the body as valid JSON or as a form")
 		}
 
-		// From here on the request names this number and no other.
-		for _, k := range drop {
-			query.Del(k)
-		}
-		c.Request().Header.Set(deviceHead, key.DeviceID)
-		c.SetContext(withOnlyDevice(c.Context(), key.DeviceID))
+		// From here on this number is the only one there is: owners.Resolver
+		// fills it in when none was named.
+		c.SetContext(WithOnlyDevice(c.Context(), key.DeviceID))
 		return c.Next()
 	}
 }

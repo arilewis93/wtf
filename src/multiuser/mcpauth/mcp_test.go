@@ -226,6 +226,11 @@ func TestProvisioningScopedKeyIsRefusedOnMCP(t *testing.T) {
 	raw, _, err := e.st.CreateProvisioningAPIKey(context.Background(), e.alice.ID, "chatter")
 	require.NoError(t, err)
 	assert401WithChallenge(t, e.rpc(mcpRequest(raw, "", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)))
+	// So is a one-number key, should it ever get past its own gate.
+	require.NoError(t, e.st.RecordIdentity(context.Background(), "d_alice", "27825550101", ""))
+	raw, _, err = e.st.CreateNumberAPIKey(context.Background(), e.alice.ID, "JoynUs", "d_alice")
+	require.NoError(t, err)
+	assert401WithChallenge(t, e.rpc(mcpRequest(raw, "", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)))
 	r := e.rpc(mcpRequest(e.aliceAT, "", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 	assert.Equal(t, http.StatusOK, r.status, "Alice's own OAuth connection is untouched")
 }

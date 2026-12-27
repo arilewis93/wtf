@@ -2,6 +2,8 @@ package owners
 
 import (
 	"context"
+	domainApp "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/app"
+	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"path/filepath"
 	"testing"
 
@@ -210,4 +212,30 @@ func TestDeviceChoiceMessageWithNoLabelsPointsAtNamingOne(t *testing.T) {
 	require.Contains(t, err.Error(), "none is named yet")
 	require.Contains(t, err.Error(), "wtf_rename_number")
 	require.Contains(t, err.Error(), "an unnamed number", "neither d_a1 nor d_a2 has a label or a known phone number in this fixture")
+}
+
+// Behind the gate that judges one-number keys, the ownership layer confines
+// such a request too: the owner's other number does not exist for it.
+func TestAOneNumberKeyIsConfinedInTheOwnershipLayerToo(t *testing.T) {
+	st, dm, a, _ := fixture(t)
+	inner := &innerStub{all: []domainDevice.Device{{ID: "d_a1"}, {ID: "d_a2"}}}
+	svc := NewScopedDevices(inner, st)
+	ctx := auth.WithOnlyDevice(auth.WithUser(context.Background(), a), "d_a1")
+
+	_, id, err := NewResolver(dm, st).Resolve(ctx, "")
+	require.NoError(t, err)
+	require.Equal(t, "d_a1", id, "its own, not a question about which")
+	_, _, err = NewResolver(dm, st).Resolve(ctx, "d_a2")
+	require.ErrorIs(t, err, pkgError.ErrDeviceNotFound)
+
+	_, err = svc.GetDevice(ctx, "d_a1")
+	require.NoError(t, err)
+	_, err = svc.GetDevice(ctx, "d_a2")
+	require.ErrorIs(t, err, pkgError.ErrDeviceNotFound)
+	list, err := svc.ListDevices(ctx)
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	raw, err := FilterOwnDevices(ctx, st, []domainApp.DevicesResponse{{Device: "d_a1"}, {Device: "d_a2"}})
+	require.NoError(t, err)
+	require.Equal(t, []domainApp.DevicesResponse{{Device: "d_a1"}}, raw)
 }

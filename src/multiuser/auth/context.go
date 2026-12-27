@@ -64,9 +64,9 @@ func APIKeyFrom(ctx context.Context) (*store.APIKey, bool) {
 
 type onlyDeviceKey struct{}
 
-// withOnlyDevice confines ctx to one number. OneNumberKey sets it on the
+// WithOnlyDevice confines ctx to one number. OneNumberKey sets it on the
 // requests it lets through.
-func withOnlyDevice(ctx context.Context, deviceID string) context.Context {
+func WithOnlyDevice(ctx context.Context, deviceID string) context.Context {
 	return context.WithValue(ctx, onlyDeviceKey{}, deviceID)
 }
 

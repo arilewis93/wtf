@@ -21,6 +21,9 @@ import (
 	uimcp "github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp"
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/require"
+	"go.mau.fi/whatsmeow"
+	wmstore "go.mau.fi/whatsmeow/store"
+	"go.mau.fi/whatsmeow/types"
 )
 
 // sentFrom records which number each send and lookup really used.
@@ -56,6 +59,7 @@ type numberKeyApp struct {
 	t     *testing.T
 	app   *fiber.App
 	rt    *multiuser.Runtime
+	dm    *whatsapp.DeviceManager
 	user  *store.User
 	key   string // covers d_alice only
 	full  string // the same person's ordinary key
@@ -71,7 +75,7 @@ func newNumberKeyApp(t *testing.T) *numberKeyApp {
 	savedSend, savedUser := sendUsecase, userUsecase
 	sendUsecase, userUsecase = x.sent, lookedUp{sentFrom: x.sent}
 	t.Cleanup(func() { sendUsecase, userUsecase = savedSend, savedUser })
-	x.app, x.rt, _ = newMultiUserAppWith(t, uimcp.Deps{}, func(s *multiuser.Settings) {
+	x.app, x.rt, x.dm = newMultiUserAppWith(t, uimcp.Deps{}, func(s *multiuser.Settings) {
 		s.Superadmins = map[string]bool{"+27825550100": true}
 	})
 	ctx := context.Background()
@@ -294,6 +298,8 @@ func TestOneNumberKeyDiesWhenItsNumberGoesOrChanges(t *testing.T) {
 			status, _ = x.do(x.key, "GET", path, "", "")
 			require.Equal(t, http.StatusUnauthorized, status, name)
 		}
+		status, _ = x.do(x.key, "POST", "/devices/d_alice/logout", "", "")
+		require.Equal(t, http.StatusUnauthorized, status, "%s: a dead key learns nothing about what it could do", name)
 	}
 }
 
@@ -323,4 +329,24 @@ func TestACookieSessionHasNoKeyToRevoke(t *testing.T) {
 	left, err := x.rt.Store.APIKeysOf(context.Background(), x.user.ID)
 	require.NoError(t, err)
 	require.Len(t, left, 2)
+}
+
+// The slot holds another number already, though nothing has recorded it yet.
+func TestOneNumberKeyIsRevokedWhenTheLiveNumberDiffers(t *testing.T) {
+	x := newNumberKeyApp(t)
+	link := func(phone string) {
+		jid := types.NewJID(phone, types.DefaultUserServer)
+		inst, ok := x.dm.GetDevice("d_alice")
+		require.True(t, ok)
+		inst.SetClient(whatsmeow.NewClient(&wmstore.Device{ID: &jid}, nil))
+	}
+	link("27825550100")
+	status, _ := x.do(x.key, "GET", "/devices", "", "")
+	require.Equal(t, http.StatusOK, status)
+	link("27825550999")
+	status, _ = x.do(x.key, "GET", "/devices", "", "")
+	require.Equal(t, http.StatusUnauthorized, status)
+	left, err := x.rt.Store.APIKeysOf(context.Background(), x.user.ID)
+	require.NoError(t, err)
+	require.Len(t, left, 1, "revoked for good")
 }

@@ -2,15 +2,21 @@ package auth
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
+	"regexp"
 	"strings"
 	"unicode"
 
+	domainSend "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/send"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/store"
+	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/gofiber/fiber/v3"
+	"github.com/sirupsen/logrus"
 )
 
 const (
@@ -28,16 +34,27 @@ var numberKeyMay = map[string]bool{
 	"GET /user/check":           true,
 	"POST /send/message":        true,
 	"POST /send/image":          true,
-	"POST /send/file":           true,
-	"POST /send/video":          true,
-	"POST /send/sticker":        true,
-	"POST /send/contact":        true,
 	"POST /send/link":           true,
-	"POST /send/location":       true,
-	"POST /send/audio":          true,
-	"POST /send/poll":           true,
 	"DELETE /api-keys/current":  true,
 }
+
+// numberKeyFields are the body fields such a key may fill in, by plainName.
+// "phone", the device id and the schedule have rules of their own in
+// judgeField. Everything else is refused, so a field added to a send later is
+// too: reply_message_id would quote what is stored here for the number.
+var numberKeyFields = map[string]bool{
+	"message": true, "linkpreview": true,
+	"caption": true, "link": true,
+	"image": true, "imageurl": true, "viewonce": true, "compress": true, "hd": true,
+	"duration": true, "isforwarded": true,
+}
+
+const (
+	bodyMaxDepth = 32
+	// bodyMaxText is room for the longest text WhatsApp takes, every letter of it
+	// escaped. A form with a picture is read elsewhere and held to the app's limit.
+	bodyMaxText = 512 << 10
+)
 
 // OneNumberKey is the one place that decides what a one-number key may do.
 // Mount it before every route of the app: it judges the request before a page,
@@ -48,6 +65,10 @@ var numberKeyMay = map[string]bool{
 //   - Anything outside numberKeyMay: 403 KEY_SCOPE_REFUSED.
 //   - Any other number named, in the path, a header, the query or the body:
 //     404. When none is named, its own is filled in.
+//   - A send to anything but a phone number, or with a field not in
+//     numberKeyFields: 403.
+//   - What fails inside is told without its details, which name files here and
+//     addresses in this network.
 //
 // livePhone returns the number a slot holds right now ("" when unknown). A key
 // made for another number is revoked on the spot.
@@ -106,15 +127,55 @@ func (m *Manager) OneNumberKey(livePhone func(deviceID string) string) fiber.Han
 			return deviceNotFound(c)
 		case bodyScheduled:
 			return refuseKey(c, fiber.StatusForbidden, "KEY_SCOPE_REFUSED", "this key cannot schedule a message; send it now")
+		case bodyRecipient:
+			return refuseKey(c, fiber.StatusForbidden, "KEY_SCOPE_REFUSED", "this key can only send to a phone number, written as digits with the country code")
+		case bodyField:
+			return refuseKey(c, fiber.StatusForbidden, "KEY_SCOPE_REFUSED", "this key can only send a text, a link or a picture: no reply_message_id, no mentions and no other extra fields")
+		case bodyTooLarge:
+			return refuseKey(c, fiber.StatusRequestEntityTooLarge, "BODY_TOO_LARGE", "this is too long to send")
 		case bodyUnreadable:
 			return refuseKey(c, fiber.StatusBadRequest, "BAD_REQUEST", "send the body as valid JSON or as a form")
 		}
 
 		// From here on this number is the only one there is: owners.Resolver
 		// fills it in when none was named.
-		c.SetContext(WithOnlyDevice(c.Context(), key.DeviceID))
-		return c.Next()
+		c.SetContext(domainSend.WithoutMentions(WithOnlyDevice(c.Context(), key.DeviceID)))
+		return withoutDetails(c)
 	}
+}
+
+// withoutDetails runs the rest of the app and replaces the text of what failed
+// inside it. A refusal (4xx) keeps its text, and so does LOOKUP_FAILED.
+func withoutDetails(c fiber.Ctx) error {
+	const plain = "This could not be done. Check what you sent and try again."
+	defer func() {
+		p := recover()
+		if p == nil {
+			return
+		}
+		status, code := fiber.StatusInternalServerError, "INTERNAL_SERVER_ERROR"
+		if e, ok := p.(pkgError.GenericError); ok {
+			status, code = e.StatusCode(), e.ErrCode()
+		}
+		if p == context.DeadlineExceeded || p == pkgError.ErrLookupFailed || status < fiber.StatusInternalServerError {
+			panic(p) // middleware.Recovery answers it
+		}
+		logrus.Errorf("[WTF] a one-number key's request failed on %s: %v", c.Path(), p)
+		_ = refuseKey(c, status, code, plain)
+	}()
+	err := c.Next()
+	if err != nil {
+		status := fiber.StatusInternalServerError
+		if fe := (*fiber.Error)(nil); errors.As(err, &fe) {
+			status = fe.Code
+		}
+		if status < fiber.StatusInternalServerError {
+			return err
+		}
+		logrus.WithError(err).Errorf("[WTF] a one-number key's request failed on %s", c.Path())
+		return refuseKey(c, status, "INTERNAL_SERVER_ERROR", plain)
+	}
+	return nil
 }
 
 // pathDevice splits "/devices/{id}" and "/devices/{id}/rest".
@@ -130,13 +191,18 @@ func pathDevice(path string) (id, rest string, ok bool) {
 	return id, rest, true
 }
 
+// bodyVerdict is in order of weight: of two things wrong with a body the higher
+// one is answered.
 type bodyVerdict int
 
 const (
 	bodyFine bodyVerdict = iota
-	bodyOtherDevice
+	bodyField
+	bodyRecipient
 	bodyScheduled
+	bodyOtherDevice
 	bodyUnreadable
+	bodyTooLarge
 )
 
 // judgeBody looks through every field of the body, in the three forms the send
@@ -154,16 +220,18 @@ func judgeBody(c fiber.Ctx, own string) bodyVerdict {
 	if err != nil {
 		return bodyUnreadable
 	}
+	if kind != fiber.MIMEMultipartForm && len(raw) > bodyMaxText {
+		return bodyTooLarge
+	}
+	verdict := bodyFine
 	switch kind {
 	case fiber.MIMEApplicationJSON:
 		return judgeJSON(raw, own)
 	case fiber.MIMEApplicationForm:
 		for k, v := range c.Request().PostArgs().All() {
-			if got := judgeField(string(k), string(v), own); got != bodyFine {
-				return got
-			}
+			verdict = max(verdict, judgeField(string(k), string(v), own))
 		}
-		return bodyFine
+		return verdict
 	case fiber.MIMEMultipartForm:
 		form, err := c.MultipartForm()
 		if err != nil {
@@ -171,67 +239,59 @@ func judgeBody(c fiber.Ctx, own string) bodyVerdict {
 		}
 		for k, vs := range form.Value {
 			for _, v := range vs {
-				if got := judgeField(k, v, own); got != bodyFine {
-					return got
-				}
+				verdict = max(verdict, judgeField(k, v, own))
 			}
 		}
 		for k := range form.File {
-			if judgeField(k, "a file", own) != bodyFine {
-				return bodyUnreadable
+			if k != "image" {
+				verdict = max(verdict, bodyField)
 			}
 		}
-		return bodyFine
+		return verdict
 	}
 	return bodyUnreadable
 }
 
 // judgeJSON walks the tokens rather than decoding to a map, so a key written
-// twice is seen twice.
+// twice is seen twice. What stands in a list is judged under the list's name.
 func judgeJSON(raw []byte, own string) bodyVerdict {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	verdict := bodyFine
-	note := func(v bodyVerdict) {
-		if verdict == bodyFine {
-			verdict = v
-		}
-	}
-	var value func(name string) error
-	value = func(name string) error {
+	var value func(name string, depth int) error
+	value = func(name string, depth int) error {
 		tok, err := dec.Token()
 		if err != nil {
 			return err
 		}
 		d, nested := tok.(json.Delim)
 		if !nested {
-			switch v := tok.(type) {
-			case nil:
-			case string:
-				note(judgeField(name, v, own))
-			default:
-				note(judgeField(name, "not a string", own))
+			if tok != nil && tok != false { // these two say nothing
+				verdict = max(verdict, judgeField(name, fmt.Sprint(tok), own))
 			}
 			return nil
 		}
-		note(judgeField(name, "not a string", own))
+		// Go cannot recover from a stack that has run out, so this must end.
+		if depth > bodyMaxDepth {
+			return errors.New("nested too deep")
+		}
 		for dec.More() {
+			under := name
 			if d == '{' {
 				k, err := dec.Token()
 				if err != nil {
 					return err
 				}
-				if err := value(k.(string)); err != nil {
-					return err
-				}
-			} else if err := value(""); err != nil {
+				under = k.(string)
+			}
+			if err := value(under, depth+1); err != nil {
 				return err
 			}
 		}
 		_, err = dec.Token()
 		return err
 	}
-	if err := value(""); err != nil {
+	if err := value("", 1); err != nil {
 		return bodyUnreadable
 	}
 	if _, err := dec.Token(); err != io.EOF {
@@ -240,16 +300,31 @@ func judgeJSON(raw []byte, own string) bodyVerdict {
 	return verdict
 }
 
+// judgeField judges a value under every spelling of its name that a send could
+// read it by, so the recipient it sees is the one the send goes to.
 func judgeField(name, value, own string) bodyVerdict {
+	plain := plainName(name)
 	switch {
 	case value == "":
-	case namesDevice(name) && value != own:
-		return bodyOtherDevice
-	case strings.HasSuffix(plainName(name), "scheduledat"):
+	case namesDevice(name):
+		if value != own {
+			return bodyOtherDevice
+		}
+	case strings.HasSuffix(plain, "scheduledat"):
 		return bodyScheduled
+	case strings.HasSuffix(plain, "phone"):
+		if !phoneRecipient.MatchString(value) {
+			return bodyRecipient
+		}
+	case !numberKeyFields[plain]:
+		return bodyField
 	}
 	return bodyFine
 }
+
+// phoneRecipient is a person's number as a send takes it. Sixteen digits or
+// more would be read as a group (utils.SanitizePhone).
+var phoneRecipient = regexp.MustCompile(`^[0-9]{1,15}(@s\.whatsapp\.net)?$`)
 
 func namesDevice(field string) bool { return strings.HasSuffix(plainName(field), "deviceid") }
 
@@ -270,7 +345,7 @@ func refuseKey(c fiber.Ctx, status int, code, message string) error {
 
 func refuseScope(c fiber.Ctx) error {
 	return refuseKey(c, fiber.StatusForbidden, "KEY_SCOPE_REFUSED",
-		"this key can only send from its own number, look up numbers and read its number's status")
+		"this key can only send texts, links and pictures from its own number, look up numbers and read its number's status")
 }
 
 func deviceNotFound(c fiber.Ctx) error {

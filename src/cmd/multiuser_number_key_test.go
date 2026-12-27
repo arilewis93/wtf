@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -18,6 +20,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/multiuser/store"
+	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	uimcp "github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp"
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/require"
@@ -30,6 +33,9 @@ import (
 type sentFrom struct {
 	domainSend.ISendUsecase
 	devices []string
+	to      []string // the recipient each send read
+	quiet   bool     // the last send was told to mention nobody
+	fail    error    // what the next sends answer
 }
 
 func (s *sentFrom) note(ctx context.Context) {
@@ -40,9 +46,21 @@ func (s *sentFrom) note(ctx context.Context) {
 	s.devices = append(s.devices, id)
 }
 
-func (s *sentFrom) SendText(ctx context.Context, _ domainSend.MessageRequest) (domainSend.GenericResponse, error) {
+func (s *sentFrom) SendText(ctx context.Context, r domainSend.MessageRequest) (domainSend.GenericResponse, error) {
 	s.note(ctx)
+	s.to, s.quiet = append(s.to, r.Phone), domainSend.MentionsOff(ctx)
+	if s.fail != nil {
+		return domainSend.GenericResponse{}, s.fail
+	}
 	return domainSend.GenericResponse{MessageID: "M1"}, nil
+}
+
+func (s *sentFrom) SendImage(ctx context.Context, r domainSend.ImageRequest) (domainSend.GenericResponse, error) {
+	return s.SendText(ctx, domainSend.MessageRequest{BaseRequest: r.BaseRequest})
+}
+
+func (s *sentFrom) SendLink(ctx context.Context, r domainSend.LinkRequest) (domainSend.GenericResponse, error) {
+	return s.SendText(ctx, domainSend.MessageRequest{BaseRequest: r.BaseRequest})
 }
 
 type lookedUp struct {
@@ -124,9 +142,7 @@ const jsonType, formType = "application/json", "application/x-www-form-urlencode
 var numberKeyMay = map[string]bool{
 	"GET /devices": true, "GET /devices/:device_id": true, "GET /devices/:device_id/status": true,
 	"GET /user/check": true, "DELETE /api-keys/current": true,
-	"POST /send/message": true, "POST /send/image": true, "POST /send/file": true, "POST /send/video": true,
-	"POST /send/sticker": true, "POST /send/contact": true, "POST /send/link": true, "POST /send/location": true,
-	"POST /send/audio": true, "POST /send/poll": true,
+	"POST /send/message": true, "POST /send/image": true, "POST /send/link": true,
 }
 
 // Every route the app really has, whatever adds it: a one-number key is
@@ -170,7 +186,8 @@ func TestOneNumberKeyIsRefusedOnEveryOtherRoute(t *testing.T) {
 		{"POST", "/send/message/"}, {"POST", "/SEND/message"}, {"POST", "//send/message"}, {"POST", "/send/%6dessage"},
 		{"GET", "/devices/d_alice/status/"}, {"GET", "/devices/d_alice/webhook"}, {"PUT", "/devices/d_alice/send-only"},
 		{"DELETE", "/devices/d_alice"}, {"POST", "/devices/d_alice/logout"}, {"GET", "/app/status"}, {"GET", "/app/devices"},
-		{"POST", "/send/presence"}, {"POST", "/send/chat-presence"}, {"GET", "/ws"}, {"GET", "/files/d_alice/x"},
+		{"POST", "/send/file"}, {"POST", "/send/video"}, {"POST", "/send/audio"}, {"POST", "/send/sticker"},
+		{"POST", "/send/contact"}, {"POST", "/send/location"}, {"POST", "/send/poll"}, {"POST", "/send/presence"}, {"POST", "/send/chat-presence"}, {"GET", "/ws"}, {"GET", "/files/d_alice/x"},
 	} {
 		status, _ := x.do(x.key, r[0], r[1], "", "")
 		require.Equal(t, http.StatusForbidden, status, r)
@@ -349,4 +366,122 @@ func TestOneNumberKeyIsRevokedWhenTheLiveNumberDiffers(t *testing.T) {
 	left, err := x.rt.Store.APIKeysOf(context.Background(), x.user.ID)
 	require.NoError(t, err)
 	require.Len(t, left, 1, "revoked for good")
+}
+
+// It sends to people, by number, and says only what it was given: no group,
+// status, channel or private id, nobody mentioned, and nothing quoted from what
+// is stored for the number.
+func TestOneNumberKeySendsOnlyToAPhoneNumber(t *testing.T) {
+	x := newNumberKeyApp(t)
+	send := func(path, ctype, body string) (int, map[string]any) { return x.do(x.key, "POST", path, ctype, body) }
+	multi := func(fields ...string) (string, string) {
+		var b bytes.Buffer
+		w := multipart.NewWriter(&b)
+		for i := 0; i+1 < len(fields); i += 2 {
+			require.NoError(t, w.WriteField(fields[i], fields[i+1]))
+		}
+		require.NoError(t, w.Close())
+		return w.FormDataContentType(), b.String()
+	}
+	for _, to := range []string{"12036304000000@g.us", "1234567890123456", "123456789012345678", "status@broadcast",
+		"120363040000000000@newsletter", "9876543210@lid", "27825550199:3@s.whatsapp.net", "27825550199@s.whatsapp.net@g.us",
+		"27825550199@c.us", "0@s.whatsapp.net@lid", "@s.whatsapp.net", "27825550199-1500000000", "+27825550199", " 27825550199", "\u0662\u0667", "27825550199@S.WHATSAPP.NET"} {
+		quoted := strings.ReplaceAll(to, "\\", "")
+		for _, path := range []string{"/send/message", "/send/image", "/send/link"} {
+			status, body := send(path, jsonType, `{"phone":"`+to+`","message":"hi"}`)
+			require.Equal(t, http.StatusForbidden, status, "%s to %s", path, to)
+			require.Equal(t, "KEY_SCOPE_REFUSED", body["code"])
+			status, _ = send(path, formType, url.Values{"phone": {quoted}, "message": {"hi"}}.Encode())
+			require.Equal(t, http.StatusForbidden, status, "%s to %s", path, to)
+		}
+	}
+	ctype, body := multi("phone", "27825550199", "phone", "123456@g.us", "message", "hi")
+	status, _ := send("/send/message", ctype, body)
+	require.Equal(t, http.StatusForbidden, status, "the second of two")
+	for _, extra := range []string{`"phone":"1@g.us"`, `"Phone":"1@g.us"`, `"PHONE":"1@g.us"`, `"\u0070hone":"1@g.us"`, `"phone":["1@g.us"]`,
+		`"BaseRequest":{"phone":"1@g.us"}`, `"reply_message_id":"3EB0"`, `"Reply_Message_ID":"3EB0"`, `"reply_message_id":7`,
+		`"mentions":["27825550111"]`, `"mentions":["@everyone"]`, `"MENTIONS":["27825550111"]`, `"allow_reshare":true`, `"added_tomorrow":"x"`} {
+		for _, b := range []string{`{"phone":"27825550199","message":"hi",` + extra + `}`, `{` + extra + `,"phone":"27825550199","message":"hi"}`} {
+			status, body := send("/send/message", jsonType, b)
+			require.Equal(t, http.StatusForbidden, status, b)
+			require.Equal(t, "KEY_SCOPE_REFUSED", body["code"])
+		}
+	}
+	for _, f := range []string{"phone=1%40g.us", "BaseRequest.phone=1%40g.us", "Phone=1%40g.us", "reply_message_id=3EB0", "reply_message_id%5B%5D=3EB0",
+		"mentions=27825550111", "mentions%5B0%5D=27825550111", "mentions%5B%5D=27825550111"} {
+		status, _ := send("/send/message", formType, "phone=27825550199&message=hi&"+f)
+		require.Equal(t, http.StatusForbidden, status, f)
+	}
+	require.Empty(t, x.sent.to)
+
+	// What it is for still works, and fields sent empty say nothing.
+	for _, r := range [][3]string{
+		{"/send/message", jsonType, `{"phone":"27825550199","message":"hi","link_preview":true,"duration":86400,"is_forwarded":false,"reply_message_id":"","mentions":[],"scheduled_at":null}`},
+		{"/send/message", formType, "phone=27825550199%40s.whatsapp.net&message=hi&link_preview=true"},
+		{"/send/image", jsonType, `{"phone":"27825550199","caption":"hi","image_url":"https://example.com/a.png","view_once":false,"compress":true,"hd":false}`},
+		{"/send/link", jsonType, `{"phone":"27825550199","caption":"hi","link":"https://example.com"}`},
+	} {
+		status, body := send(r[0], r[1], r[2])
+		require.Equal(t, http.StatusOK, status, body)
+		require.True(t, x.sent.quiet, "an @number in the text mentions nobody")
+	}
+	require.Equal(t, []string{"27825550199@s.whatsapp.net", "27825550199@s.whatsapp.net", "27825550199@s.whatsapp.net", "27825550199@s.whatsapp.net"}, x.sent.to)
+	status, _ = x.do(x.full, "POST", "/send/message", jsonType, `{"phone":"123456789@g.us","message":"hi","reply_message_id":"3EB0"}`, "X-Device-Id", "d_alice")
+	require.Equal(t, http.StatusOK, status)
+	require.False(t, x.sent.quiet, "an ordinary key is not touched")
+}
+
+// A picture arrives as a file, under the one name the image route reads.
+func TestOneNumberKeySendsAPictureFile(t *testing.T) {
+	x := newNumberKeyApp(t)
+	for name, want := range map[string]int{"image": http.StatusOK, "phone": http.StatusForbidden, "video": http.StatusForbidden} {
+		var b bytes.Buffer
+		w := multipart.NewWriter(&b)
+		require.NoError(t, w.WriteField("phone", "27825550199"))
+		f, err := w.CreateFormFile(name, "a.png")
+		require.NoError(t, err)
+		_, _ = f.Write(bytes.Repeat([]byte("x"), 2<<20))
+		require.NoError(t, w.Close())
+		status, body := x.do(x.key, "POST", "/send/image", w.FormDataContentType(), b.String())
+		require.Equal(t, want, status, "%s %v", name, body)
+	}
+}
+
+// Errors name files on this server and addresses inside its network.
+func TestOneNumberKeyIsNotToldWhatFailedInside(t *testing.T) {
+	x := newNumberKeyApp(t)
+	const secret = `open statics/senditems/x.png: dial tcp 10.0.0.7:80: refused`
+	for _, r := range []struct {
+		err    error
+		status int
+		code   string
+		keeps  bool
+	}{
+		{pkgError.InternalServerError(secret), 500, "INTERNAL_SERVER_ERROR", false},
+		{errors.New(secret), 500, "INTERNAL_SERVER_ERROR", false},
+		{pkgError.WaUploadMediaError(secret), 500, "UPLOAD_MEDIA_ERROR", false},
+		{fmt.Errorf("sending: %w", errors.New(secret)), 500, "INTERNAL_SERVER_ERROR", false},
+		{pkgError.ErrLookupFailed, 502, "LOOKUP_FAILED", true},
+		{pkgError.ValidationError("message: cannot be blank."), 400, "VALIDATION_ERROR", true},
+		{pkgError.InvalidJID("Phone 1 is not on whatsapp"), 400, "INVALID_JID", true},
+		{pkgError.ErrNotLoggedIn, 401, "AUTHENTICATION_ERROR", true},
+		{context.DeadlineExceeded, 504, "GATEWAY_TIMEOUT", true},
+	} {
+		x.sent.fail = r.err
+		for _, key := range []string{x.key, x.full} {
+			status, body := x.do(key, "POST", "/send/message", jsonType, `{"phone":"27825550199","message":"hi"}`, "X-Device-Id", "d_alice")
+			require.Equal(t, r.status, status, "%v", r.err)
+			require.Equal(t, r.code, body["code"])
+			if key == x.key {
+				require.NotContains(t, body["message"], "10.0.0.7")
+				require.NotContains(t, body["message"], "senditems")
+				require.NotEmpty(t, body["message"])
+			}
+			if key == x.full || r.keeps {
+				if r.code != "GATEWAY_TIMEOUT" {
+					require.Equal(t, r.err.Error(), body["message"])
+				}
+			}
+		}
+	}
 }

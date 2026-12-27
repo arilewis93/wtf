@@ -524,6 +524,8 @@ func userAgentToken(name string) string {
 // Install mounts everything multi-user mode serves, in this order (the
 // route stack is walked in registration order, so the order is the policy):
 //
+//  0. the one-number key gate: what such a key may do is decided there, before
+//     any route below can answer it;
 //  1. the session middleware (loads the cookie's user for every request);
 //  2. WTF's own pages, each with its own page gate;
 //  3. when MCP is on: the OAuth endpoints that the OAuth and MCP specs make
@@ -541,6 +543,14 @@ func userAgentToken(name string) string {
 // mcpDeps are the usecases the MCP tools call; Install adds the owner-checked
 // device resolver and the my-devices tool.
 func (r *Runtime) Install(app *fiber.App, dm *whatsapp.DeviceManager, mcpDeps uimcp.Deps) {
+	app.Use(r.Auth.OneNumberKey(func(deviceID string) string {
+		inst, ok := dm.GetDevice(deviceID)
+		if !ok {
+			return ""
+		}
+		phone, _ := slotIdentity(inst)
+		return phone
+	}))
 	app.Use(r.Auth.Middleware())
 	web.Mount(app, r.Web)
 	web.MountDeviceLabelPage(app, r.Web)
@@ -565,6 +575,9 @@ func (r *Runtime) Install(app *fiber.App, dm *whatsapp.DeviceManager, mcpDeps ui
 	// RefuseProvisioningScope comes after MountAdminAPI: that is the one
 	// gate a provisioning-scoped key must NOT meet before reaching it.
 	app.Use(r.Auth.APIKey(), r.Auth.RequireAPI())
+	// Before the scope and CSRF gates: every kind of key may end itself, and a
+	// cookie session, which has none, changes nothing here.
+	web.MountRevokeOwnKey(app, r.Web)
 	app.Use(r.Auth.RequireSameOriginAPI(), r.Auth.VerifyCSRF())
 	// POST /admin/api/users: the one route a provisioning-scoped key may
 	// reach (or a superadmin's own key). It must be registered here, before

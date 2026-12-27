@@ -203,6 +203,11 @@ func TestOldNonUTCRowsAreRewrittenToUTC(t *testing.T) {
 	require.GreaterOrEqual(t, idx, 0, "migrateTimesToUTC must still be one of the migrations")
 	_, err = st.db.Exec(`ALTER TABLE device_owners DROP COLUMN last_attempt_at`)
 	require.NoError(t, err)
+	for _, q := range []string{`DROP TRIGGER api_keys_number_removed`, `DROP TRIGGER api_keys_number_changed`,
+		`ALTER TABLE api_keys DROP COLUMN device_id`, `ALTER TABLE api_keys DROP COLUMN device_phone`} {
+		_, err = st.db.Exec(q)
+		require.NoError(t, err)
+	}
 	_, err = st.db.Exec(`ALTER TABLE api_keys DROP COLUMN scope`)
 	require.NoError(t, err)
 	_, err = st.db.Exec(`DROP INDEX users_company`)

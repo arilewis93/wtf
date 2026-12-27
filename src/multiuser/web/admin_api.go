@@ -75,7 +75,7 @@ func MountAdminAPI(app *fiber.App, d Deps) {
 		// A user with no key is useless to the caller either way (there is
 		// no other way today to mint one for it), so a failure here fails
 		// the whole request rather than leaving a keyless user behind.
-		raw, _, err := d.Store.CreateAPIKey(c.Context(), userID, "chatter-provisioned")
+		raw, _, err := d.Store.CreateAPIKey(c.Context(), userID, provisionedKeyName(c.Context()))
 		if err != nil {
 			return err
 		}

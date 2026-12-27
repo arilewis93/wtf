@@ -92,6 +92,9 @@ func TestEveryRouteIsGatedAndOwnerScoped(t *testing.T) {
 		if !strings.Contains(r.Path, ":device_id") && !strings.Contains(r.Path, ":id") && !isDeviceScoped(r.Path) {
 			continue
 		}
+		if key == "DELETE /api-keys/current" {
+			continue // names no device; a session is told it has no key
+		}
 		req := newScopedRequest(r.Method, path, key)
 		req.Header.Set(middleware.DeviceIDHeader, "d_bob")
 		req.Header.Set("X-CSRF-Token", csrf)

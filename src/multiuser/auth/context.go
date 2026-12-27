@@ -49,15 +49,50 @@ func KeyScopeFrom(ctx context.Context) (string, bool) {
 	return s, ok && s != ""
 }
 
+type apiKeyKey struct{}
+
+// WithAPIKey is WithKeyScope with the whole key: which one it is, its name.
+func WithAPIKey(ctx context.Context, k *store.APIKey) context.Context {
+	return context.WithValue(WithKeyScope(ctx, k.Scope), apiKeyKey{}, k)
+}
+
+// APIKeyFrom returns the key that authenticated this request, if one did.
+func APIKeyFrom(ctx context.Context) (*store.APIKey, bool) {
+	k, ok := ctx.Value(apiKeyKey{}).(*store.APIKey)
+	return k, ok && k != nil
+}
+
+type onlyDeviceKey struct{}
+
+// withOnlyDevice confines ctx to one number. OneNumberKey sets it on the
+// requests it lets through.
+func withOnlyDevice(ctx context.Context, deviceID string) context.Context {
+	return context.WithValue(ctx, onlyDeviceKey{}, deviceID)
+}
+
+// OnlyDevice returns the one number a one-number key confines this request to.
+func OnlyDevice(ctx context.Context) (string, bool) {
+	id, ok := ctx.Value(onlyDeviceKey{}).(string)
+	return id, ok
+}
+
+// MayUseDevice is false for every number but its own on a one-number key's
+// request, and true otherwise. It grants nothing: ownership is checked too.
+func MayUseDevice(ctx context.Context, deviceID string) bool {
+	id, ok := OnlyDevice(ctx)
+	return !ok || id == deviceID
+}
+
 // ScopeIsRestricted reports whether scope is confined to the one
 // purpose-built endpoint it was minted for (web.MountAdminAPI) and must be
 // refused by every OTHER entry point into this service - today that is the
 // REST gate chain (RefuseProvisioningScope, right after MountAdminAPI in
-// runtime.go) and /mcp (mcpauth.Middleware) alike. Only store.ScopeProvisioning
-// is restricted this way; both call this one function rather than each
+// runtime.go) and /mcp (mcpauth.Middleware) alike. Only an ordinary key
+// (store.ScopeFull) is free of it, so a scope nobody has thought about here is
+// refused; both call this one function rather than each
 // keeping its own copy of the rule, so a third entry point added later
 // (another bearer-token guard, say) inherits the restriction by calling it
 // too, instead of silently reopening the hole a copy-pasted check would.
 func ScopeIsRestricted(scope string) bool {
-	return scope == store.ScopeProvisioning
+	return scope != store.ScopeFull
 }

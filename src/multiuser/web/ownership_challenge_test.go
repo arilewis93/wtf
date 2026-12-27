@@ -226,10 +226,11 @@ func TestVerifyingWithTheRightCodeReturnsTheExistingAccount(t *testing.T) {
 	require.Equal(t, "+27825550101", parsed.Results.Phone)
 	require.True(t, strings.HasPrefix(parsed.Results.APIKey, store.APIKeyPrefix))
 
-	newUser, _, scope, err := e.st.UserByAPIKey(context.Background(), parsed.Results.APIKey)
+	newUser, key, err := e.st.UserByAPIKey(context.Background(), parsed.Results.APIKey)
 	require.NoError(t, err)
 	require.Equal(t, existingID, newUser.ID)
-	require.Equal(t, store.ScopeFull, scope, "a usable, ordinary key for the existing account")
+	require.Equal(t, store.ScopeFull, key.Scope, "a usable, ordinary key for the existing account")
+	require.Equal(t, "chatter", key.Name, "named after the key that made it")
 }
 
 // Regression: VerifyOwnershipChallenge marks the code used, and the handler

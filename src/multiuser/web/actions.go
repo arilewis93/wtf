@@ -321,6 +321,8 @@ type KeyInfo struct {
 	Shown    string `json:"shown"`
 	Added    string `json:"added"`
 	LastUsed string `json:"last_used"`
+	Scope    string `json:"scope"`               // full, provisioning or number
+	DeviceID string `json:"device_id,omitempty"` // the one number a "number" key covers
 }
 
 // MyAPIKeys lists the signed-in user's API keys (read-only).
@@ -335,7 +337,7 @@ func (d Deps) MyAPIKeys(ctx context.Context) ([]KeyInfo, error) {
 	}
 	out := []KeyInfo{}
 	for _, k := range apiKeyViews(list) {
-		out = append(out, KeyInfo{Name: k.Name, Shown: k.Shown, Added: k.Added, LastUsed: k.LastUsed})
+		out = append(out, KeyInfo{Name: k.Name, Shown: k.Shown, Added: k.Added, LastUsed: k.LastUsed, Scope: k.Scope, DeviceID: k.DeviceID})
 	}
 	return out, nil
 }

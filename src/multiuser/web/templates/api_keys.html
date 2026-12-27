@@ -18,7 +18,7 @@
         <span class="row-icon" aria-hidden="true">{{icon "key"}}</span>
         <div class="row-main">
           <p class="row-title">{{.Name}}</p>
-          <p class="row-sub"><span class="row-sub-part row-code">{{.Shown}}</span><span class="row-sub-part">Added {{.Added}}</span><span class="row-sub-part">{{if eq .LastUsed "never"}}Not used yet{{else}}Last used {{.LastUsed}}{{end}}</span></p>
+          <p class="row-sub"><span class="row-sub-part row-code">{{.Shown}}</span>{{if eq .Scope "number"}}<span class="row-sub-part">Only sends from {{phone .Phone}}</span>{{else if eq .Scope "provisioning"}}<span class="row-sub-part">Only adds users</span>{{end}}<span class="row-sub-part">Added {{.Added}}</span><span class="row-sub-part">{{if eq .LastUsed "never"}}Not used yet{{else}}Last used {{.LastUsed}}{{end}}</span></p>
         </div>
         <div class="row-actions">
           <button type="button" class="btn btn-secondary btn-sm btn-quiet-danger" data-open-dialog="revoke-key"
@@ -44,7 +44,7 @@
         <h2 class="dialog-title" id="new-key-title">New API key</h2>
         <button type="button" class="icon-btn icon-btn-bare" data-close-dialog aria-label="Close">{{icon "x"}}</button>
       </div>
-      <div id="new-key-body" class="link-body">{{template "new_key_form" (dict "CSRF" .CSRF "Superadmin" .Superadmin)}}</div>
+      <div id="new-key-body" class="link-body">{{template "new_key_form" (dict "CSRF" .CSRF "Superadmin" .Superadmin "Numbers" $k.Numbers)}}</div>
     </div>
   </dialog>
   {{end}}
@@ -56,7 +56,7 @@
 {{define "new_key.html"}}
 {{if .Data.Key}}
 <div class="new-key-shown" data-reload-on-close>
-  <p class="added-line">{{icon "circle-check-big"}}<span>{{.Data.Name}} is ready.</span></p>
+  <p class="added-line">{{icon "circle-check-big"}}<span>{{.Data.Name}} is ready.{{if .Data.Phone}} It only sends from {{phone .Data.Phone}}.{{end}}</span></p>
   <p class="dialog-text">Copy your key now. You won't see it again.</p>
   {{template "copy_link" (dict "ID" "new-key-value" "Link" .Data.Key "Label" "API key")}}
   <div class="field">
@@ -66,19 +66,34 @@
   <div class="dialog-foot"><button type="button" class="btn btn-secondary" data-close-dialog>Done</button></div>
 </div>
 {{else}}
-{{template "new_key_form" (dict "CSRF" .CSRF "Name" .Data.Name "Error" .Data.Error "Superadmin" .Superadmin)}}
+{{template "new_key_form" (dict "CSRF" .CSRF "Name" .Data.Name "Error" .Data.Error "Superadmin" .Superadmin "Numbers" .Data.Numbers "Number" .Data.Number)}}
 {{end}}
 {{end}}
 
 {{define "new_key_form"}}
 <form class="new-key-form" hx-post="/account/api-keys" hx-target="#new-key-body" hx-swap="innerHTML"
       hx-headers='{"X-CSRF-Token":"{{.CSRF}}"}' hx-disabled-elt="find button[type=submit]">
-  <p class="dialog-text">A key can do everything you can do with your numbers. Keep it secret.</p>
+  <p class="dialog-text">Keep your key secret.</p>
   <div class="field">
     <label class="label" for="new-key-name">Name</label>
     <input class="input" id="new-key-name" type="text" name="name" maxlength="60" autocomplete="off"
            placeholder="Laptop script" value="{{.Name}}" required{{if .Error}} aria-invalid="true" aria-describedby="new-key-error"{{end}}>
   </div>
+  {{if .Numbers}}
+  <div class="field">
+    <label class="label" for="new-key-number">What it can do</label>
+    <div class="select-wrap">
+      <select class="input" id="new-key-number" name="number" aria-describedby="new-key-number-hint">
+        <option value="">Everything you can do</option>
+        {{range .Numbers}}<option value="{{.ID}}"{{if eq .ID $.Number}} selected{{end}}>Only send from {{if .Label}}{{.Label}} ({{phone .Phone}}){{else}}{{phone .Phone}}{{end}}</option>
+        {{end}}
+      </select>
+      {{icon "chevron-down"}}
+    </div>
+    <p class="field-hint" id="new-key-number-hint">Giving it to another app? Choose one number. It can send and look up numbers, but not read your chats.</p>
+  </div>
+  {{else}}<p class="dialog-text">It can do everything you can do with your numbers.</p>
+  {{end}}
   {{if .Superadmin}}
   <label class="check">
     <input type="checkbox" name="provisioning" value="on">

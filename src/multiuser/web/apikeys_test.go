@@ -44,7 +44,7 @@ func TestCreateKeyShowsItOnce(t *testing.T) {
 	require.Contains(t, body, "https://wtf.onrender.com/devices", "the usage line names this server")
 	require.Equal(t, "no-store", resp.Header.Get("Cache-Control"))
 
-	u, _, _, err := e.st.UserByAPIKey(context.Background(), raw)
+	u, _, err := e.st.UserByAPIKey(context.Background(), raw)
 	require.NoError(t, err)
 	require.Equal(t, me, u.ID)
 
@@ -98,7 +98,7 @@ func TestRevokeOwnKey(t *testing.T) {
 	resp, _ := postForm(t, e, ck, "/account/api-keys/"+k.ID+"/revoke", url.Values{"csrf": {csrfFor(t, e, ck)}})
 	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
 	require.Equal(t, "/account", resp.Header.Get("Location"))
-	_, _, _, err = e.st.UserByAPIKey(context.Background(), raw)
+	_, _, err = e.st.UserByAPIKey(context.Background(), raw)
 	require.ErrorIs(t, err, store.ErrNotFound)
 }
 
@@ -112,7 +112,7 @@ func TestRevokeAnotherUsersKeyIs404(t *testing.T) {
 	resp, _ := postForm(t, e, ck, "/account/api-keys/"+k.ID+"/revoke", url.Values{"csrf": {csrfFor(t, e, ck)}})
 	require.Equal(t, http.StatusNotFound, resp.StatusCode)
 	require.Contains(t, resp.Header.Get("Content-Type"), "text/html", "a page route answers with a page")
-	_, _, _, err = e.st.UserByAPIKey(context.Background(), raw)
+	_, _, err = e.st.UserByAPIKey(context.Background(), raw)
 	require.NoError(t, err)
 
 	_, page := fetchPage(t, e, ck, "/account")
@@ -207,9 +207,9 @@ func TestProvisioningFlagIsIgnoredForANonSuperadmin(t *testing.T) {
 	raw := rawKeyRe.FindString(body)
 	require.NotEmpty(t, raw, "a key is still made")
 
-	_, _, scope, err := e.st.UserByAPIKey(context.Background(), raw)
+	_, key, err := e.st.UserByAPIKey(context.Background(), raw)
 	require.NoError(t, err)
-	require.Equal(t, store.ScopeFull, scope, "never provisioning, whatever the form posted")
+	require.Equal(t, store.ScopeFull, key.Scope, "never provisioning, whatever the form posted")
 
 	keys, _ := e.st.APIKeysOf(context.Background(), me)
 	require.Len(t, keys, 1)
@@ -226,9 +226,9 @@ func TestSuperadminCheckboxMintsAProvisioningScopedKey(t *testing.T) {
 	raw := rawKeyRe.FindString(body)
 	require.NotEmpty(t, raw)
 
-	_, _, scope, err := e.st.UserByAPIKey(context.Background(), raw)
+	_, key, err := e.st.UserByAPIKey(context.Background(), raw)
 	require.NoError(t, err)
-	require.Equal(t, store.ScopeProvisioning, scope)
+	require.Equal(t, store.ScopeProvisioning, key.Scope)
 
 	keys, _ := e.st.APIKeysOf(context.Background(), adminID)
 	require.Len(t, keys, 1)
@@ -244,7 +244,54 @@ func TestSuperadminWithoutTheCheckboxGetsAnOrdinaryKey(t *testing.T) {
 	raw := rawKeyRe.FindString(body)
 	require.NotEmpty(t, raw)
 
-	_, _, scope, err := e.st.UserByAPIKey(context.Background(), raw)
+	_, key, err := e.st.UserByAPIKey(context.Background(), raw)
 	require.NoError(t, err)
-	require.Equal(t, store.ScopeFull, scope)
+	require.Equal(t, store.ScopeFull, key.Scope)
+}
+
+// A key for one number is chosen where keys are made. Whatever goes wrong with
+// the choice, the answer is an error, never a key that can do more.
+func TestAKeyCanBeMadeForOneNumber(t *testing.T) {
+	e := withDevices(t, &devStub{})
+	ctx := context.Background()
+	admin, me := signedIn(t, e, "+27825550100")
+	_, them := signedIn(t, e, "+27825550101")
+	for id, owner := range map[string]string{"d_mine": me, "d_blank": me, "d_out": me, "d_theirs": them} {
+		require.NoError(t, e.st.SetOwner(ctx, id, owner))
+	}
+	require.NoError(t, e.st.RecordIdentity(ctx, "d_mine", "27825550111", ""))
+	require.NoError(t, e.st.RecordIdentity(ctx, "d_theirs", "27825550122", ""))
+	require.NoError(t, e.st.MarkSignedOut(ctx, "d_out", "27825550133", ""))
+
+	_, page := fetchPage(t, e, admin, "/account")
+	require.Contains(t, page, `<option value="d_mine">Only send from &#43;27 82 555 0111</option>`)
+	for _, id := range []string{"d_blank", "d_out", "d_theirs"} {
+		require.NotContains(t, page, `value="`+id+`"`, "only linked numbers of their own")
+	}
+
+	post := func(form url.Values) string {
+		form.Set("csrf", csrfFor(t, e, admin))
+		_, body := postForm(t, e, admin, "/account/api-keys", form)
+		return body
+	}
+	for _, form := range []url.Values{
+		{"name": {"x"}, "number": {"d_theirs"}}, {"name": {"x"}, "number": {"d_blank"}}, {"name": {"x"}, "number": {"d_none"}},
+		{"name": {"x"}, "number": {"d_mine"}, "provisioning": {"on"}}, {"name": {" "}, "number": {"d_mine"}},
+	} {
+		body := post(form)
+		require.Contains(t, body, `role="alert"`)
+		require.NotContains(t, body, store.APIKeyPrefix)
+	}
+	require.Contains(t, post(url.Values{"name": {" "}, "number": {"d_mine"}}), `value="d_mine" selected`, "the choice is kept")
+	keys, err := e.st.APIKeysOf(ctx, me)
+	require.NoError(t, err)
+	require.Empty(t, keys)
+
+	body := post(url.Values{"name": {"JoynUs"}, "number": {"d_mine"}})
+	require.Contains(t, body, "It only sends from &#43;27 82 555 0111.")
+	_, key, err := e.st.UserByAPIKey(ctx, regexp.MustCompile(store.APIKeyPrefix+`[A-Za-z0-9_-]{20,}`).FindString(body))
+	require.NoError(t, err)
+	require.Equal(t, []string{store.ScopeNumber, "d_mine"}, []string{key.Scope, key.DeviceID})
+	_, page = fetchPage(t, e, admin, "/account")
+	require.Contains(t, page, "Only sends from &#43;27 82 555 0111")
 }

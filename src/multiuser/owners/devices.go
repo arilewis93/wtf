@@ -66,7 +66,7 @@ func (s *ScopedDevices) own(ctx context.Context, deviceID string) error {
 		return pkgError.ErrDeviceNotFound
 	}
 	owner, err := s.st.OwnerOf(ctx, deviceID)
-	if err != nil || owner != u.ID {
+	if err != nil || owner != u.ID || !auth.MayUseDevice(ctx, deviceID) {
 		return pkgError.ErrDeviceNotFound
 	}
 	return nil
@@ -88,7 +88,7 @@ func (s *ScopedDevices) ListDevices(ctx context.Context) ([]domainDevice.Device,
 	}
 	out := []domainDevice.Device{}
 	for _, d := range all {
-		if label, ok := mine[d.ID]; ok {
+		if label, ok := mine[d.ID]; ok && auth.MayUseDevice(ctx, d.ID) {
 			d.Label = label
 			out = append(out, d)
 		}
@@ -116,7 +116,7 @@ func FilterOwnDevices(ctx context.Context, st *store.Store, all []domainApp.Devi
 	}
 	out := []domainApp.DevicesResponse{}
 	for _, d := range all {
-		if _, ok := mine[d.Device]; ok {
+		if _, ok := mine[d.Device]; ok && auth.MayUseDevice(ctx, d.Device) {
 			out = append(out, d)
 		}
 	}
